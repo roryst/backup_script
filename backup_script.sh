@@ -4,8 +4,8 @@
 #          FILE:  backup_script.sh (Standalone Disaster Recovery Bundle)
 #
 #   DESCRIPTION:  Self-contained single-file bundle generated from modular libraries.
-#                 Version: 11.9.0
-#                 Generated on: 2026-11-27 03:45:03
+#                 Version: 11.9.1
+#                 Generated on: 2026-11-27 12:12:08
 #
 #==============================================================================
 SCRIPT_IS_STANDALONE=true
@@ -62,7 +62,7 @@ fi
 #                 Usage: ./backup_script.sh [backup|restore|verify|list|stats|diff-backups|manifest|manage-preserved|pin|unpin|pinned|test-notification|test-email|export-rclone-config|export-gpg-keys|init-config|check-config|help]
 #
 #        AUTHOR:  Rory Mobley, rorymobley5@gmail.com
-#       VERSION:  11.9.0
+#       VERSION:  11.9.1
 #==============================================================================
 
 #------------------------------------------------------------------------------
@@ -630,7 +630,7 @@ MAIL_COMMAND="${MAIL_COMMAND:-auto}"
 EMAIL_ALERT_SENT=0
 
 # Script version identifier
-SCRIPT_VERSION="11.9.0"
+SCRIPT_VERSION="11.9.1"
 
 # Path to this script for self-invocation
 if [ -z "${SCRIPT_PATH:-}" ]; then
@@ -2474,10 +2474,20 @@ get_cloud_lsf() {
         _lsf_err_file=$(mktemp "${_cache_dir}/backup_lsf_err.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/backup_lsf_err.XXXXXX" 2>/dev/null || echo "")
         if [ -n "$_lsf_err_file" ]; then
             CURRENT_GENERIC_TMP_FILES+=("$_lsf_err_file")
+            local _set_lsf_subshell_trap=false
+            if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && [ -z "$(trap -p EXIT)" ]; then
+                _SUBSHELL_LSF_ERR_FILE="$_lsf_err_file"
+                trap 'rm -f "${_SUBSHELL_LSF_ERR_FILE:-}" 2>/dev/null || true' EXIT
+                _set_lsf_subshell_trap=true
+            fi
             lsf_out=$(rclone lsf --files-only --max-depth 1 --fast-list "${RCLONE_QUERY_OPTS[@]}" "${BACKUP_DIR}" 2>"$_lsf_err_file")
             lsf_rc=$?
             [ -s "$_lsf_err_file" ] && lsf_err=$(<"$_lsf_err_file")
             rm -f "$_lsf_err_file" 2>/dev/null || true
+            if [ "$_set_lsf_subshell_trap" = true ]; then
+                trap - EXIT
+                _SUBSHELL_LSF_ERR_FILE=""
+            fi
             local _li
             for _li in "${!CURRENT_GENERIC_TMP_FILES[@]}"; do
                 [ "${CURRENT_GENERIC_TMP_FILES[$_li]:-}" = "$_lsf_err_file" ] && unset 'CURRENT_GENERIC_TMP_FILES[_li]'
@@ -2754,21 +2764,36 @@ get_cached_or_cloud_sidecar() {
             fi
         fi
 
+        local _set_sc_subshell_trap=false
+        if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && [ -z "$(trap -p EXIT)" ]; then
+            _SUBSHELL_SIDECAR_TMP_DL=""
+            _SUBSHELL_SIDECAR_TMP_GPG=""
+            trap 'rm -f "${_SUBSHELL_SIDECAR_TMP_DL:-}" "${_SUBSHELL_SIDECAR_TMP_GPG:-}" 2>/dev/null || true' EXIT
+            _set_sc_subshell_trap=true
+        fi
         local rem_cand
         for rem_cand in "${remote_candidates[@]}"; do
             local tmp_dl="" tmp_gpg=""
             tmp_dl=$(mktemp "${cached_file}.tmp.XXXXXX") || continue
             CURRENT_GENERIC_TMP_FILES+=("$tmp_dl")
+            [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL="$tmp_dl"
             if [[ "$rem_cand" == *.gpg ]]; then
-                tmp_gpg=$(mktemp "${cached_file}.gpg.tmp.XXXXXX") || { rm -f "$tmp_dl" 2>/dev/null; continue; }
+                tmp_gpg=$(mktemp "${cached_file}.gpg.tmp.XXXXXX") || { rm -f "$tmp_dl" 2>/dev/null; [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL=""; continue; }
                 CURRENT_GENERIC_TMP_FILES+=("$tmp_gpg")
+                [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_GPG="$tmp_gpg"
                 if rclone cat "${RCLONE_STREAM_OPTS[@]}" "${BACKUP_DIR}${rem_cand}" > "$tmp_gpg" 2>/dev/null && [ -s "$tmp_gpg" ]; then
                     if decrypt_sidecar_file "$tmp_gpg" "$tmp_dl"; then
                         rm -f "$tmp_gpg" 2>/dev/null
+                        [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_GPG=""
                         if { [[ "$base_sidecar" != *.gz ]] || gzip -t "$tmp_dl" 2>/dev/null; } && \
                            { [[ "$base_sidecar" != *.json ]] || grep -q '^[[:space:]]*{' "$tmp_dl" 2>/dev/null; }; then
                             chmod 600 "$tmp_dl" 2>/dev/null || true
                             if mv -f "$tmp_dl" "$cached_file" 2>/dev/null; then
+                                if [ "$_set_sc_subshell_trap" = true ]; then
+                                    trap - EXIT
+                                    _SUBSHELL_SIDECAR_TMP_DL=""
+                                    _SUBSHELL_SIDECAR_TMP_GPG=""
+                                fi
                                 _emit_sidecar_path "$cached_file"
                                 return 0
                             fi
@@ -2776,20 +2801,35 @@ get_cached_or_cloud_sidecar() {
                     fi
                 fi
                 rm -f "$tmp_gpg" "$tmp_dl" 2>/dev/null
+                if [ "$_set_sc_subshell_trap" = true ]; then
+                    _SUBSHELL_SIDECAR_TMP_DL=""
+                    _SUBSHELL_SIDECAR_TMP_GPG=""
+                fi
             else
                 if rclone cat "${RCLONE_STREAM_OPTS[@]}" "${BACKUP_DIR}${rem_cand}" > "$tmp_dl" 2>/dev/null && [ -s "$tmp_dl" ]; then
                     if { [[ "$base_sidecar" != *.gz ]] || gzip -t "$tmp_dl" 2>/dev/null; } && \
                        { [[ "$base_sidecar" != *.json ]] || grep -q '^[[:space:]]*{' "$tmp_dl" 2>/dev/null; }; then
                         chmod 600 "$tmp_dl" 2>/dev/null || true
                         if mv -f "$tmp_dl" "$cached_file" 2>/dev/null; then
+                            if [ "$_set_sc_subshell_trap" = true ]; then
+                                trap - EXIT
+                                _SUBSHELL_SIDECAR_TMP_DL=""
+                                _SUBSHELL_SIDECAR_TMP_GPG=""
+                            fi
                             _emit_sidecar_path "$cached_file"
                             return 0
                         fi
                     fi
                 fi
                 rm -f "$tmp_dl" 2>/dev/null
+                [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL=""
             fi
         done
+        if [ "$_set_sc_subshell_trap" = true ]; then
+            trap - EXIT
+            _SUBSHELL_SIDECAR_TMP_DL=""
+            _SUBSHELL_SIDECAR_TMP_GPG=""
+        fi
         if [ "$has_valid_pending_cache" = true ] && [ -s "$cached_file" ]; then
             _emit_sidecar_path "$cached_file"
             return 0
@@ -2875,41 +2915,46 @@ sync_cloud_sidecar_cache() {
         _sync_stage_dir=$(mktemp -d "${SIDECAR_CACHE_DIR}/.sync_tmp.XXXXXX" 2>/dev/null) || _sync_stage_dir=""
         if [ -n "$_sync_stage_dir" ]; then
             CURRENT_STATS_TMP_DIRS+=("$_sync_stage_dir")
-            (
-                # Ensure cleanup even when sync_cloud_sidecar_cache is invoked inside a subshell / process substitution
-                trap 'rm -rf "$_sync_stage_dir" 2>/dev/null || true' EXIT
-                trap 'exit 130' INT
-                trap 'exit 143' TERM
-                local _rclone_sync_err=""
-                if ! _rclone_sync_err=$(printf '%s\n' "${missing_sidecars[@]}" | rclone copy --ignore-times --files-from-raw - "${RCLONE_QUERY_OPTS[@]}" "${BACKUP_DIR}" "${_sync_stage_dir}" 2>&1); then
-                    log_message "WARNING: Failed to sync ${#missing_sidecars[@]} cloud sidecar(s) to cache: ${_rclone_sync_err}"
-                fi
-                for sc in "${missing_sidecars[@]}"; do
-                    base_sc="${sc%.gpg}"
-                    local _staged_src="${_sync_stage_dir}/${sc}"
-                    local _staged_plain="${_sync_stage_dir}/${base_sc}"
-                    if [[ "$sc" == *.gpg ]]; then
-                        if [ -s "$_staged_src" ]; then
-                            if ! decrypt_sidecar_file "$_staged_src" "$_staged_plain"; then
-                                log_message "WARNING: Failed to decrypt cached cloud sidecar '${sc}'."
-                                rm -f "$_staged_plain" 2>/dev/null || true
-                            fi
-                        fi
-                        rm -f "$_staged_src" 2>/dev/null || true
-                    fi
-                    if [ -s "$_staged_plain" ]; then
-                        if { [ "$sidecar_type" = "index" ] && ! gzip -t "$_staged_plain" 2>/dev/null; } || \
-                           { [ "$sidecar_type" = "manifest" ] && ! grep -q '^[[:space:]]*{' "$_staged_plain" 2>/dev/null; }; then
-                            log_message "WARNING: Discarding corrupted cached cloud sidecar '${base_sc}'."
+            local _set_sync_subshell_trap=false
+            if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && [ -z "$(trap -p EXIT)" ]; then
+                # Ensure cleanup when sync_cloud_sidecar_cache is invoked inside a subshell / process substitution
+                _SUBSHELL_SYNC_STAGE_DIR="$_sync_stage_dir"
+                trap 'rm -rf "${_SUBSHELL_SYNC_STAGE_DIR:-}" 2>/dev/null || true' EXIT
+                _set_sync_subshell_trap=true
+            fi
+            local _rclone_sync_err=""
+            if ! _rclone_sync_err=$(printf '%s\n' "${missing_sidecars[@]}" | rclone copy --ignore-times --files-from-raw - "${RCLONE_QUERY_OPTS[@]}" "${BACKUP_DIR}" "${_sync_stage_dir}" 2>&1); then
+                log_message "WARNING: Failed to sync ${#missing_sidecars[@]} cloud sidecar(s) to cache: ${_rclone_sync_err}"
+            fi
+            for sc in "${missing_sidecars[@]}"; do
+                base_sc="${sc%.gpg}"
+                local _staged_src="${_sync_stage_dir}/${sc}"
+                local _staged_plain="${_sync_stage_dir}/${base_sc}"
+                if [[ "$sc" == *.gpg ]]; then
+                    if [ -s "$_staged_src" ]; then
+                        if ! decrypt_sidecar_file "$_staged_src" "$_staged_plain"; then
+                            log_message "WARNING: Failed to decrypt cached cloud sidecar '${sc}'."
                             rm -f "$_staged_plain" 2>/dev/null || true
-                        else
-                            chmod 600 "$_staged_plain" 2>/dev/null || true
-                            mv -f "$_staged_plain" "${SIDECAR_CACHE_DIR}/${base_sc}" 2>/dev/null || true
                         fi
                     fi
-                done
-            )
+                    rm -f "$_staged_src" 2>/dev/null || true
+                fi
+                if [ -s "$_staged_plain" ]; then
+                    if { [ "$sidecar_type" = "index" ] && ! gzip -t "$_staged_plain" 2>/dev/null; } || \
+                       { [ "$sidecar_type" = "manifest" ] && ! grep -q '^[[:space:]]*{' "$_staged_plain" 2>/dev/null; }; then
+                        log_message "WARNING: Discarding corrupted cached cloud sidecar '${base_sc}'."
+                        rm -f "$_staged_plain" 2>/dev/null || true
+                    else
+                        chmod 600 "$_staged_plain" 2>/dev/null || true
+                        mv -f "$_staged_plain" "${SIDECAR_CACHE_DIR}/${base_sc}" 2>/dev/null || true
+                    fi
+                fi
+            done
             rm -rf "$_sync_stage_dir" 2>/dev/null || true
+            if [ "$_set_sync_subshell_trap" = true ]; then
+                trap - EXIT
+                _SUBSHELL_SYNC_STAGE_DIR=""
+            fi
             local _si
             for _si in "${!CURRENT_STATS_TMP_DIRS[@]}"; do
                 [ "${CURRENT_STATS_TMP_DIRS[$_si]:-}" = "$_sync_stage_dir" ] && unset 'CURRENT_STATS_TMP_DIRS[_si]'
@@ -10418,7 +10463,7 @@ bundle_standalone_script() {
         echo "#          FILE:  backup_script.sh (Standalone Disaster Recovery Bundle)"
         echo "#"
         echo "#   DESCRIPTION:  Self-contained single-file bundle generated from modular libraries."
-        echo "#                 Version: ${SCRIPT_VERSION:-11.9.0}"
+        echo "#                 Version: ${SCRIPT_VERSION:-11.9.1}"
         echo "#                 Generated on: $(date '+%Y-%m-%d %H:%M:%S')"
         echo "#"
         echo "#=============================================================================="
@@ -11384,7 +11429,7 @@ run_backup() {
                 shift
                 ;;
             --pin-reason|-pr|--reason)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     pin_backup=true
                     pin_reason="$2"
                     shift 2
@@ -11406,7 +11451,7 @@ run_backup() {
                 shift
                 ;;
             --alert-email|-ae)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     ALERT_EMAIL="$2"
                     shift 2
                 else
@@ -11458,7 +11503,7 @@ run_backup() {
                 shift
                 ;;
             --success-email|-se)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     SUCCESS_EMAIL="$2"
                     ALERT_ON_SUCCESS="true"
                     shift 2
@@ -11472,7 +11517,7 @@ run_backup() {
                 shift
                 ;;
             --alert-from|-af)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     ALERT_FROM="$2"
                     shift 2
                 else
@@ -11548,7 +11593,7 @@ run_backup() {
                 shift
                 ;;
             --exclude-tag|-et)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     ENABLE_EXCLUDE_TAGS=true
                     EXCLUDE_TAG_FILES+=("$2")
                     shift 2
@@ -11567,7 +11612,7 @@ run_backup() {
                 shift
                 ;;
             --exclude-ignore|-ei)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     ENABLE_EXCLUDE_IGNORE=true
                     EXCLUDE_IGNORE_FILES+=("$2")
                     shift 2
@@ -11681,7 +11726,7 @@ run_backup() {
                 shift
                 ;;
             --recipient|-r)
-                if [ -n "${2:-}" ]; then
+                if [ -n "${2:-}" ] && [[ "${2:-}" != -* ]]; then
                     [ "$cli_recipients_set" = false ] && { GPG_RECIPIENTS=(); cli_recipients_set=true; }
                     local -a _cli_recips=()
                     parse_gpg_recipients _cli_recips "$2"
@@ -12307,6 +12352,24 @@ run_backup() {
     local staged_metadata_files=()
     local tar_staging_opts=()
 
+    # Safety Check: Guard against root-level exclusion tag files causing an empty archive
+    # (run before pre-backup hooks, app shutdown, and system state staging)
+    if [ "$ENABLE_EXCLUDE_TAGS" = true ] || [ "$ENABLE_EXCLUDE_TAGS" = "1" ]; then
+        for _tag in "${EXCLUDE_TAG_FILES[@]}"; do
+            if [ -n "$_tag" ] && [ -e "${SOURCE_DIR}/${_tag}" ]; then
+                local root_tag_err="ERROR: Root-level exclusion tag '${SOURCE_DIR}/${_tag}' detected! Placing an exclusion tag in the root of SOURCE_DIR causes GNU tar to exclude all files, resulting in an empty archive. Please remove or rename '${SOURCE_DIR}/${_tag}' before proceeding."
+                echo "$root_tag_err" >&2
+                log_message "$root_tag_err"
+                if [ "$DRY_RUN" != "true" ]; then
+                    send_failure_email "Root-level Exclusion Tag Detected" "$root_tag_err" 2>/dev/null || true
+                    send_notification "critical" "Backup Aborted" "Root-level exclusion tag '${_tag}' detected in ${SOURCE_DIR}."
+                    execute_lifecycle_hook "post" "failure" "${ENCRYPTED_TARBALL_NAME:-}" "0B" "0s" "Skipped" "Failed" "Failed" 2>/dev/null || true
+                fi
+                return 1
+            fi
+        done
+    fi
+
     if [ "$DRY_RUN" = "true" ]; then
         echo "[DRY-RUN] Skipping pre-backup lifecycle hook and system state metadata staging."
         handle_running_applications "${cli_apps_action:-${RUNNING_APPS_ACTION:-close}}" || true
@@ -12708,22 +12771,6 @@ run_backup() {
             "./${DEBCONF_SELECTIONS_FILE}" "./${APT_REPOS_FILE}" \
             "./${DNF_PACKAGES_FILE}" "./${DNF_REPOS_FILE}"; do
             tar_staging_opts+=("--exclude=${_src_meta_excl}")
-        done
-    fi
-
-    # Safety Check: Guard against root-level exclusion tag files causing an empty archive
-    if [ "$ENABLE_EXCLUDE_TAGS" = true ] || [ "$ENABLE_EXCLUDE_TAGS" = "1" ]; then
-        for _tag in "${EXCLUDE_TAG_FILES[@]}"; do
-            if [ -n "$_tag" ] && [ -e "${SOURCE_DIR}/${_tag}" ]; then
-                local root_tag_err="ERROR: Root-level exclusion tag '${SOURCE_DIR}/${_tag}' detected! Placing an exclusion tag in the root of SOURCE_DIR causes GNU tar to exclude all files, resulting in an empty archive. Please remove or rename '${SOURCE_DIR}/${_tag}' before proceeding."
-                echo "$root_tag_err" >&2
-                log_message "$root_tag_err"
-                if [ "$DRY_RUN" != "true" ]; then
-                    send_failure_email "Root-level Exclusion Tag Detected" "$root_tag_err" 2>/dev/null || true
-                    execute_lifecycle_hook "post" "failure" "${ENCRYPTED_TARBALL_NAME:-}" "0B" "0s" "Skipped" "Failed" "Failed" 2>/dev/null || true
-                fi
-                return 1
-            fi
         done
     fi
 
@@ -13958,11 +14005,12 @@ run_backup() {
         local _size_alert_sent=false
         local _alert_rcpt="${ALERT_EMAIL:-${NOTIFICATION_EMAIL:-}}"
         if [ "$size_threshold_exceeded" = "true" ] && [ -n "$_alert_rcpt" ] && [[ "${ALERT_ON_SIZE_CHANGE}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]]; then
-            send_size_change_email "${ENCRYPTED_TARBALL_NAME}" "${archive_size_hr}" \
+            if send_size_change_email "${ENCRYPTED_TARBALL_NAME}" "${archive_size_hr}" \
                 "${prev_archive_name}" "${prev_archive_size_hr}" "${size_pct_str}" \
                 "${size_direction}" "${size_diff_hr}" "${duration_str}" \
-                "${verify_status}" "${cloud_backup_status}" "${local_backup_status}"
-            _size_alert_sent=true
+                "${verify_status}" "${cloud_backup_status}" "${local_backup_status}"; then
+                _size_alert_sent=true
+            fi
         fi
         if [[ "${ALERT_ON_SUCCESS}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]]; then
             if [ "$_size_alert_sent" = false ] || { [ -n "${SUCCESS_EMAIL:-}" ] && [ "${SUCCESS_EMAIL}" != "$_alert_rcpt" ]; }; then
@@ -14911,10 +14959,10 @@ run_restore() {
                 ;;
             *)
                 local _is_archive_arg=false
-                if [ -z "$cli_archive" ]; then
+                if [ -z "$cli_archive" ] && [ ${#cli_patterns[@]} -eq 0 ]; then
                     local _bname
                     _bname="$(basename -- "$1")"
-                    if [[ "$1" =~ ^(latest|auto|local|preserved|scratch|cloud)$ ]]; then
+                    if [[ "$1" =~ ^(latest|auto)$ ]] || { [ -z "$cli_source" ] && [[ "$1" =~ ^(local|preserved|scratch|cloud)$ ]]; }; then
                         _is_archive_arg=true
                     elif [[ "$1" != *[\*\?\[]* ]] && { [[ "$_bname" =~ $(get_any_archive_filename_regex) ]] || [[ "$_bname" =~ ^$(escape_regex_literal "$TARBALL_BASENAME")_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6} ]]; }; then
                         _is_archive_arg=true
@@ -15031,6 +15079,10 @@ run_restore() {
 
     local restore_patterns=()
     local _prompt_manual_patterns=false
+    if [ ${#cli_patterns[@]} -gt 0 ] && [ "$cli_interactive_select" = true ]; then
+        echo "ERROR: --interactive cannot be combined with explicit restore paths or patterns." >&2
+        return 1
+    fi
     if [ ${#cli_patterns[@]} -gt 0 ]; then
         local _pat_idx
         for ((_pat_idx=0; _pat_idx<${#cli_patterns[@]}; _pat_idx++)); do
@@ -15053,8 +15105,13 @@ run_restore() {
     elif [ "$cli_interactive_select" = true ]; then
         local _ib_rc=0
         interactive_browse_archive_files "$backup_choice" "$restore_source" "$direct_archive_file" "$local_backup_path" restore_patterns || _ib_rc=$?
-        if [ "$_ib_rc" -eq 2 ] && [ -t 0 ]; then
-            _prompt_manual_patterns=true
+        if [ "$_ib_rc" -eq 2 ]; then
+            if [ -t 0 ]; then
+                _prompt_manual_patterns=true
+            else
+                echo "ERROR: Companion file index (.files.gz) not found and stdin is not a terminal; cannot run interactive selection." >&2
+                return 1
+            fi
         elif [ "$_ib_rc" -ne 0 ]; then
             echo "Interactive file selection cancelled or no items selected."
             return 0
@@ -16464,12 +16521,18 @@ run_verify() {
                 return 0
                 ;;
             local|preserved|scratch|cloud|auto)
-                if [ ! -f "$1" ] && [ -z "$forced_source" ]; then
-                    forced_source="$1"
+                if [ ! -f "$1" ]; then
+                    if [ -z "$forced_source" ]; then
+                        forced_source="$1"
+                    else
+                        echo "ERROR: Verification source specified multiple times ('${forced_source}' and '$1')." >&2
+                        return 1
+                    fi
                 elif [ -z "$target_arg" ]; then
                     target_arg="$1"
-                elif [ -z "$forced_source" ]; then
-                    forced_source="$1"
+                else
+                    echo "ERROR: Unexpected extra argument '$1' for verify. Run '$0 verify --help' for usage." >&2
+                    return 1
                 fi
                 shift
                 ;;
@@ -16482,6 +16545,9 @@ run_verify() {
                     target_arg="$1"
                 elif [ -z "$forced_source" ]; then
                     forced_source="$1"
+                else
+                    echo "ERROR: Unexpected extra argument '$1' for verify. Run '$0 verify --help' for usage." >&2
+                    return 1
                 fi
                 shift
                 ;;
@@ -19549,8 +19615,10 @@ find_file() {
 
     echo
     echo "Restoring '${chosen_path}' from ${chosen_archive} to ${target_dest}..."
-    local esc_chosen_path
-    esc_chosen_path=$(escape_tar_wildcard_literal "$chosen_path")
+    local unesc_chosen_path esc_chosen_path
+    # Unescape GNU tar's default escape-style double backslashes before wildcard-escaping for --no-unquote
+    unesc_chosen_path="${chosen_path//\\\\/\\}"
+    esc_chosen_path=$(escape_tar_wildcard_literal "$unesc_chosen_path")
     local restore_cmd_args=(
         "--archive" "$restore_archive_arg"
         "--source" "$restore_source_arg"
@@ -22359,72 +22427,4 @@ check_config() {
         fi
     elif [ -d "$scratch_parent" ] && [ -w "$scratch_parent" ]; then
         report_ok "Scratch Directory" "${SCRATCH_DIR} will be created in writable parent (${scratch_parent})"
-    else
-        report_fail "Scratch Directory" "Parent directory of ${SCRATCH_DIR} (${scratch_parent}) is not writable"
-    fi
-
-    local avail_kb
-    local target_space_dir="${SCRATCH_DIR}"
-    [ ! -d "$target_space_dir" ] && target_space_dir="${scratch_parent}"
-    avail_kb=$(df -Pk "${target_space_dir}" 2>/dev/null | awk 'NR==2 {print $4}')
-    if ! [[ "${MIN_FREE_SPACE_GB:-}" =~ ^[0-9]+$ ]]; then
-        report_fail "Scratch Free Space" "Invalid MIN_FREE_SPACE_GB='${MIN_FREE_SPACE_GB:-}' (expected non-negative integer)"
-    else
-        local min_kb=$(( 10#${MIN_FREE_SPACE_GB} * 1024 * 1024 ))
-        if [[ "$avail_kb" =~ ^[0-9]+$ ]]; then
-            local avail_hr req_hr
-            avail_hr=$(numfmt --to=iec --from-unit=1024 "${avail_kb}" 2>/dev/null || echo "$(( 10#${avail_kb} / 1024 / 1024 ))G")
-            req_hr=$(numfmt --to=iec --from-unit=1024 "${min_kb}" 2>/dev/null || echo "$(( 10#${min_kb} / 1024 / 1024 ))G")
-            if [ "$avail_kb" -ge "$min_kb" ]; then
-                report_ok "Scratch Free Space" "${avail_hr} available (minimum required: ${req_hr})"
-            else
-                report_fail "Scratch Free Space" "${avail_hr} available is less than configured MIN_FREE_SPACE_GB (${req_hr})"
-            fi
-        else
-            report_warn "Scratch Free Space" "Could not determine available disk space for ${SCRATCH_DIR}"
-        fi
-    fi
-
-    local log_dir
-    log_dir=$(dirname "$LOG_FILE")
-    if [ -d "$log_dir" ] && [ -w "$log_dir" ]; then
-        report_ok "Log File Location" "${LOG_FILE} (parent directory is writable)"
-    else
-        report_fail "Log File Location" "Parent directory of ${LOG_FILE} (${log_dir}) is not writable"
-    fi
-
-    if [ -n "$LOG_DIR" ]; then
-        if [ -d "$LOG_DIR" ]; then
-            local ldir_perms
-            ldir_perms=$(stat -L -c "%a" "$LOG_DIR" 2>/dev/null)
-            if [ "$ldir_perms" = "700" ]; then
-                report_ok "Multi-Run Log Directory" "${LOG_DIR} (permissions: 700, retention: ${LOG_RETENTION_COUNT:-14} runs)"
-            else
-                if [ "$opt_fix" = true ]; then
-                    if chmod 700 "$LOG_DIR" 2>/dev/null; then
-                        report_ok "Multi-Run Log Directory" "Corrected permissions on ${LOG_DIR} to 700 (--fix)"
-                    else
-                        report_fail "Multi-Run Log Directory" "Failed to set permissions 700 on ${LOG_DIR}"
-                    fi
-                else
-                    report_warn "Multi-Run Log Directory" "${LOG_DIR} has permissions ${ldir_perms} (expected 700; run with --fix)"
-                fi
-            fi
-        else
-            report_ok "Multi-Run Log Directory" "${LOG_DIR} will be initialized on first run (retention: ${LOG_RETENTION_COUNT:-14} runs)"
-        fi
-    fi
-
-    local lock_dir
-    lock_dir=$(dirname "$LOCK_FILE")
-    if [ -d "$lock_dir" ] && [ -w "$lock_dir" ]; then
-        report_ok "Lock File Location" "${LOCK_FILE} (directory is writable)"
-    else
-        report_fail "Lock File Location" "Parent directory of ${LOCK_FILE} (${lock_dir}) is not writable"
-    fi
-
-    # 4. Local Drive Destination
-    print_section "Local Drive Destination:"
-    if [ -z "$LOCAL_DRIVE_UUID" ]; then
-        report_info "Local Drive Destination" "Unconfigured (LOCAL_DRIVE_UUID is empty; backups will run in cloud-only mode)"
     else
