@@ -5,7 +5,7 @@
 #
 #   DESCRIPTION:  Self-contained single-file bundle generated from modular libraries.
 #                 Version: 11.9.1
-#                 Generated on: 2026-11-27 12:12:08
+#                 Generated on: 2026-11-28 01:54:11
 #
 #==============================================================================
 SCRIPT_IS_STANDALONE=true
@@ -597,6 +597,7 @@ SAVED_APP_XAUTHORITY=""
 SAVED_APP_DBUS_ADDRESS=""
 SAVED_APP_DESKTOP=""
 SAVED_APP_SESSION_TYPE=""
+SAVED_APP_XDG_RUNTIME_DIR=""
 
 # Configurable recipient email address to notify if backup operations fail.
 # Leave empty or unset to disable failure email alerts.
@@ -2475,7 +2476,9 @@ get_cloud_lsf() {
         if [ -n "$_lsf_err_file" ]; then
             CURRENT_GENERIC_TMP_FILES+=("$_lsf_err_file")
             local _set_lsf_subshell_trap=false
-            if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && [ -z "$(trap -p EXIT)" ]; then
+            local _cur_lsf_exit_trap=""
+            _cur_lsf_exit_trap="$(trap -p EXIT)"
+            if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && { [ -z "$_cur_lsf_exit_trap" ] || [[ "$_cur_lsf_exit_trap" == *"'cleanup' EXIT" ]]; }; then
                 _SUBSHELL_LSF_ERR_FILE="$_lsf_err_file"
                 trap 'rm -f "${_SUBSHELL_LSF_ERR_FILE:-}" 2>/dev/null || true' EXIT
                 _set_lsf_subshell_trap=true
@@ -2765,7 +2768,9 @@ get_cached_or_cloud_sidecar() {
         fi
 
         local _set_sc_subshell_trap=false
-        if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && [ -z "$(trap -p EXIT)" ]; then
+        local _cur_sc_exit_trap=""
+        _cur_sc_exit_trap="$(trap -p EXIT)"
+        if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && { [ -z "$_cur_sc_exit_trap" ] || [[ "$_cur_sc_exit_trap" == *"'cleanup' EXIT" ]]; }; then
             _SUBSHELL_SIDECAR_TMP_DL=""
             _SUBSHELL_SIDECAR_TMP_GPG=""
             trap 'rm -f "${_SUBSHELL_SIDECAR_TMP_DL:-}" "${_SUBSHELL_SIDECAR_TMP_GPG:-}" 2>/dev/null || true' EXIT
@@ -2916,7 +2921,9 @@ sync_cloud_sidecar_cache() {
         if [ -n "$_sync_stage_dir" ]; then
             CURRENT_STATS_TMP_DIRS+=("$_sync_stage_dir")
             local _set_sync_subshell_trap=false
-            if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && [ -z "$(trap -p EXIT)" ]; then
+            local _cur_sync_exit_trap=""
+            _cur_sync_exit_trap="$(trap -p EXIT)"
+            if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && { [ -z "$_cur_sync_exit_trap" ] || [[ "$_cur_sync_exit_trap" == *"'cleanup' EXIT" ]]; }; then
                 # Ensure cleanup when sync_cloud_sidecar_cache is invoked inside a subshell / process substitution
                 _SUBSHELL_SYNC_STAGE_DIR="$_sync_stage_dir"
                 trap 'rm -rf "${_SUBSHELL_SYNC_STAGE_DIR:-}" 2>/dev/null || true' EXIT
@@ -5151,6 +5158,7 @@ handle_running_applications() {
         SAVED_APP_DBUS_ADDRESS=""
         SAVED_APP_DESKTOP=""
         SAVED_APP_SESSION_TYPE=""
+        SAVED_APP_XDG_RUNTIME_DIR=""
 
         # Capture graphical session environment and real executable paths from active processes before altering them
         for app in "${running_detected[@]}"; do
@@ -5175,6 +5183,7 @@ handle_running_applications() {
                             DBUS_SESSION_BUS_ADDRESS=*) [ -z "$SAVED_APP_DBUS_ADDRESS" ] && SAVED_APP_DBUS_ADDRESS="${env_var#DBUS_SESSION_BUS_ADDRESS=}" ;;
                             XDG_CURRENT_DESKTOP=*) [ -z "$SAVED_APP_DESKTOP" ] && SAVED_APP_DESKTOP="${env_var#XDG_CURRENT_DESKTOP=}" ;;
                             XDG_SESSION_TYPE=*) [ -z "$SAVED_APP_SESSION_TYPE" ] && SAVED_APP_SESSION_TYPE="${env_var#XDG_SESSION_TYPE=}" ;;
+                            XDG_RUNTIME_DIR=*) [ -z "$SAVED_APP_XDG_RUNTIME_DIR" ] && SAVED_APP_XDG_RUNTIME_DIR="${env_var#XDG_RUNTIME_DIR=}" ;;
                         esac
                     done < "/proc/$p/environ" 2>/dev/null
                 fi
@@ -5242,6 +5251,7 @@ handle_running_applications() {
             [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "$SAVED_APP_DBUS_ADDRESS" ] && export DBUS_SESSION_BUS_ADDRESS="$SAVED_APP_DBUS_ADDRESS"
             [ -z "${XDG_CURRENT_DESKTOP:-}" ] && [ -n "$SAVED_APP_DESKTOP" ] && export XDG_CURRENT_DESKTOP="$SAVED_APP_DESKTOP"
             [ -z "${XDG_SESSION_TYPE:-}" ] && [ -n "$SAVED_APP_SESSION_TYPE" ] && export XDG_SESSION_TYPE="$SAVED_APP_SESSION_TYPE"
+            [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -n "$SAVED_APP_XDG_RUNTIME_DIR" ] && export XDG_RUNTIME_DIR="$SAVED_APP_XDG_RUNTIME_DIR"
 
             echo "Closing active application(s) gently (Stage 1: Window close, Stage 2: Root SIGTERM, Stage 3: Settle)..."
             local any_attempted=false
@@ -5502,6 +5512,7 @@ relaunch_closed_applications() {
     [ -n "$SAVED_APP_DBUS_ADDRESS" ] && export DBUS_SESSION_BUS_ADDRESS="$SAVED_APP_DBUS_ADDRESS"
     [ -n "$SAVED_APP_DESKTOP" ] && export XDG_CURRENT_DESKTOP="$SAVED_APP_DESKTOP"
     [ -n "$SAVED_APP_SESSION_TYPE" ] && export XDG_SESSION_TYPE="$SAVED_APP_SESSION_TYPE"
+    [ -n "$SAVED_APP_XDG_RUNTIME_DIR" ] && export XDG_RUNTIME_DIR="$SAVED_APP_XDG_RUNTIME_DIR"
 
     # Ensure D-Bus and display environment are populated for desktop application launching
     if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "/run/user/$(id -u)/bus" ]; then
@@ -5531,6 +5542,7 @@ relaunch_closed_applications() {
     [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && srun_env_opts+=(--setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS")
     [ -n "${XDG_CURRENT_DESKTOP:-}" ] && srun_env_opts+=(--setenv=XDG_CURRENT_DESKTOP="$XDG_CURRENT_DESKTOP")
     [ -n "${XDG_SESSION_TYPE:-}" ] && srun_env_opts+=(--setenv=XDG_SESSION_TYPE="$XDG_SESSION_TYPE")
+    [ -n "${XDG_RUNTIME_DIR:-}" ] && srun_env_opts+=(--setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR")
 
     echo "Relaunching application(s) closed prior to backup..."
     log_message "Relaunching closed applications: ${ACTUALLY_CLOSED_APPS[*]}"
@@ -6249,10 +6261,10 @@ apply_system_state() {
                     if ! _validate_repo_tarball "${apt_repos_f}" "${apt_allow_re}" "${apt_dest_dir}" "${apt_abs_allow_re}"; then
                         echo "ERROR: Refusing to extract '${apt_repos_f}': archive failed security path/type validation (see log)." >&2
                     elif [ "$(id -u)" -eq 0 ]; then
-                        tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}" >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
+                        (umask 022 && tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}") >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
                     else
                         # shellcheck disable=SC2024
-                        sudo -n tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}" >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
+                        (umask 022 && sudo -n tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}") >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
                     fi
                     if [ "$repos_untar_ok" = true ]; then
                         log_message "APT repositories and signing keyrings restored successfully (destination: ${apt_dest_dir})."
@@ -6725,13 +6737,13 @@ apply_system_state() {
                     if ! _validate_repo_tarball "${dnf_repos_f}" "${dnf_allow_re}" "${dnf_dest_dir}" "${dnf_abs_allow_re}"; then
                         echo "ERROR: Refusing to extract '${dnf_repos_f}': archive failed security path/type validation (see log)." >&2
                     elif [ "$(id -u)" -eq 0 ]; then
-                        mkdir -p /etc/yum.repos.d /etc/pki/rpm-gpg 2>/dev/null || true
-                        tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}" >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
+                        (umask 022 && mkdir -p /etc/yum.repos.d /etc/pki/rpm-gpg) 2>/dev/null || true
+                        (umask 022 && tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}") >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
                     else
                         # shellcheck disable=SC2024
-                        sudo -n mkdir -p /etc/yum.repos.d /etc/pki/rpm-gpg 2>/dev/null || true
+                        (umask 022 && sudo -n mkdir -p /etc/yum.repos.d /etc/pki/rpm-gpg) 2>/dev/null || true
                         # shellcheck disable=SC2024
-                        sudo -n tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}" >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
+                        (umask 022 && sudo -n tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}") >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
                     fi
                     if [ "$dnf_untar_ok" = true ]; then
                         log_message "DNF repositories and RPM GPG keys restored successfully (destination: ${dnf_dest_dir})."
@@ -8949,16 +8961,28 @@ pin_archive() {
 
     echo
     echo "==============================================================================="
-    echo "  Archive Retention Hold Activated (PINNED)"
+    if [ "$pin_failed" -ne 0 ]; then
+        echo "  Archive Retention Hold Partially Activated (WARNING)"
+    else
+        echo "  Archive Retention Hold Activated (PINNED)"
+    fi
     echo "==============================================================================="
     echo "  Archive  : ${clean_target}"
     echo "  Reason   : ${reason}"
     echo "  Pinned On: ${pinned_destinations[*]}"
-    echo "  Status   : Immune to automated count-based and GFS tiered pruning."
+    if [ "$pin_failed" -ne 0 ]; then
+        echo "  Status   : WARNING — failed on one or more destinations (archive may still be pruned there)."
+    else
+        echo "  Status   : Immune to automated count-based and GFS tiered pruning."
+    fi
     echo "==============================================================================="
+    if [ "$pin_failed" -ne 0 ]; then
+        log_message "WARNING: Archive partially pinned (${clean_target}) on: ${pinned_destinations[*]}; failed on one or more destinations."
+        return 1
+    fi
     log_message "SUCCESS: Archive pinned (${clean_target}) on: ${pinned_destinations[*]}"
     send_notification "normal" "Archive Pinned" "Retention hold enabled for ${clean_target}: ${reason}" "emblem-favorite"
-    return $pin_failed
+    return 0
 }
 
 
@@ -11588,6 +11612,10 @@ run_backup() {
                 shift
                 ;;
             --exclude-tag=*|-et=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing tag filename for --exclude-tag." >&2
+                    return 1
+                fi
                 ENABLE_EXCLUDE_TAGS=true
                 EXCLUDE_TAG_FILES+=("${1#*=}")
                 shift
@@ -11607,6 +11635,10 @@ run_backup() {
                 shift
                 ;;
             --exclude-ignore=*|-ei=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing ignore filename for --exclude-ignore." >&2
+                    return 1
+                fi
                 ENABLE_EXCLUDE_IGNORE=true
                 EXCLUDE_IGNORE_FILES+=("${1#*=}")
                 shift
@@ -11719,6 +11751,10 @@ run_backup() {
                 shift
                 ;;
             --recipient=*|-r=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing recipient for --recipient / -r." >&2
+                    return 1
+                fi
                 [ "$cli_recipients_set" = false ] && { GPG_RECIPIENTS=(); cli_recipients_set=true; }
                 local -a _cli_recips=()
                 parse_gpg_recipients _cli_recips "${1#*=}"
@@ -11869,6 +11905,10 @@ run_backup() {
                 fi
                 ;;
             --retention-mode=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing retention mode for --retention-mode (e.g. tiered, count)." >&2
+                    return 1
+                fi
                 RETENTION_MODE="${1#*=}"
                 shift
                 ;;
@@ -11892,6 +11932,10 @@ run_backup() {
                 shift
                 ;;
             --aead-algo=*|--aead=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing AEAD algorithm for --aead-algo (e.g. OCB, EAX, none)." >&2
+                    return 1
+                fi
                 GPG_AEAD_ALGO="${1#*=}"
                 shift
                 ;;
@@ -14418,6 +14462,11 @@ interactive_browse_archive_files() {
     # shellcheck disable=SC2034
     local -n out_patterns="$5"
 
+    if [ ! -t 0 ]; then
+        echo "ERROR: Interactive file selection requires an interactive terminal (stdin is not a TTY)." >&2
+        return 3
+    fi
+
     local local_index_file=""
     local temp_index_download=""
 
@@ -14698,8 +14747,43 @@ interactive_browse_archive_files() {
                 local added_count=0
                 for item in "${picks_to_add[@]}"; do
                     local norm_item esc_item unesc_item
-                    # Unescape GNU tar's default escape-style double backslashes before wildcard-escaping for --no-unquote
-                    unesc_item="${item//\\\\/\\}"
+                    # Unescape GNU tar's default escape-style C/octal escapes (e.g. \303\251, \t, \\)
+                    # before wildcard-escaping for tar --no-unquote
+                    local _in="$item" _c="" _oct=""
+                    unesc_item=""
+                    while [ -n "$_in" ]; do
+                        if [[ "$_in" == \\* ]]; then
+                            _in="${_in#\\}"
+                            [ -z "$_in" ] && { unesc_item+="\\"; break; }
+                            if [[ "$_in" =~ ^([0-7]{3})(.*)$ ]]; then
+                                _oct="${BASH_REMATCH[1]}"
+                                _in="${BASH_REMATCH[2]}"
+                                printf -v _c "\\0${_oct}"
+                                unesc_item+="$_c"
+                            else
+                                _c="${_in:0:1}"
+                                _in="${_in:1}"
+                                case "$_c" in
+                                    a) unesc_item+=$'\a' ;;
+                                    b) unesc_item+=$'\b' ;;
+                                    f) unesc_item+=$'\f' ;;
+                                    n) unesc_item+=$'\n' ;;
+                                    r) unesc_item+=$'\r' ;;
+                                    t) unesc_item+=$'\t' ;;
+                                    v) unesc_item+=$'\v' ;;
+                                    \\) unesc_item+="\\" ;;
+                                    *) unesc_item+="\\${_c}" ;;
+                                esac
+                            fi
+                        else
+                            unesc_item+="${_in%%\\*}"
+                            if [[ "$_in" == *\\* ]]; then
+                                _in="\\${_in#*\\}"
+                            else
+                                break
+                            fi
+                        fi
+                    done
                     esc_item=$(escape_tar_wildcard_literal "$unesc_item")
                     if norm_item=$(normalize_restore_pattern --exact "$esc_item"); then
                         local already_has=false
@@ -15105,7 +15189,9 @@ run_restore() {
     elif [ "$cli_interactive_select" = true ]; then
         local _ib_rc=0
         interactive_browse_archive_files "$backup_choice" "$restore_source" "$direct_archive_file" "$local_backup_path" restore_patterns || _ib_rc=$?
-        if [ "$_ib_rc" -eq 2 ]; then
+        if [ "$_ib_rc" -eq 3 ]; then
+            return 1
+        elif [ "$_ib_rc" -eq 2 ]; then
             if [ -t 0 ]; then
                 _prompt_manual_patterns=true
             else
@@ -17217,7 +17303,10 @@ display_manifest() {
                     local _cand_mf_name="${cand_rest%%|*}"
                     [[ "$_cand_mf_name" == *.gpg ]] && { ensure_sidecar_decryption_password "$_cand_mf_name" || true; }
                     local _cached_mf=""
-                    if get_cached_or_cloud_sidecar "$_cand_mf_name" _cached_mf && [ -s "$_cached_mf" ]; then
+                    local _gc_rc=0
+                    get_cached_or_cloud_sidecar "$_cand_mf_name" _cached_mf || _gc_rc=$?
+                    trap 'if [ "${FUNCNAME[0]:-}" = "display_manifest" ]; then trap - RETURN; unset -f _cleanup_manifest_tmp _read_local_manifest_file 2>/dev/null; fi' RETURN
+                    if [ "$_gc_rc" -eq 0 ] && [ -s "$_cached_mf" ]; then
                         manifest_content=$(<"$_cached_mf")
                     else
                         echo "Retrieving latest manifest from cloud storage (${cand_path})..." >&2
@@ -17374,7 +17463,10 @@ display_manifest() {
                     fi
                     if [ -n "$cloud_mf" ]; then
                         [[ "$cloud_mf" == *.gpg ]] && { ensure_sidecar_decryption_password "$cloud_mf" || true; }
-                        if get_cached_or_cloud_sidecar "$cloud_mf" _cached_mf && [ -s "$_cached_mf" ]; then
+                        local _gc_rc2=0
+                        get_cached_or_cloud_sidecar "$cloud_mf" _cached_mf || _gc_rc2=$?
+                        trap 'if [ "${FUNCNAME[0]:-}" = "display_manifest" ]; then trap - RETURN; unset -f _cleanup_manifest_tmp _read_local_manifest_file 2>/dev/null; fi' RETURN
+                        if [ "$_gc_rc2" -eq 0 ] && [ -s "$_cached_mf" ]; then
                             manifest_content=$(<"$_cached_mf")
                         elif [[ "$cloud_mf" == *.gpg ]]; then
                             local _tmp_mf_gpg="" _tmp_mf_json=""
@@ -17700,7 +17792,14 @@ show_backup_stats() {
                 _uncached_gpg_mfs+=("$_cmf_cand")
             fi
         done < <(get_cloud_lsf 2>/dev/null | grep -E "$(get_manifest_filename_regex)" | grep '\.manifest\.json\.gpg$')
-        for _cmf_cand in "${_uncached_gpg_mfs[@]}"; do
+        local -a _probe_mfs=()
+        if [ ${#_uncached_gpg_mfs[@]} -gt 0 ]; then
+            _probe_mfs+=("${_uncached_gpg_mfs[0]}")
+            if [ ${#_uncached_gpg_mfs[@]} -gt 1 ]; then
+                _probe_mfs+=("${_uncached_gpg_mfs[${#_uncached_gpg_mfs[@]}-1]}")
+            fi
+        fi
+        for _cmf_cand in "${_probe_mfs[@]}"; do
             [ -n "${ENCRYPTION_PASSWORD:-}" ] && break
             ensure_sidecar_decryption_password "$_cmf_cand" || true
         done
@@ -18616,7 +18715,7 @@ try:
     rx = re.compile(rx_pat, re.IGNORECASE)
 except re.error:
     rx = re.compile(re.escape(pat), re.IGNORECASE)
-prefix_rx = re.compile(r"^((?:\S+\s+){5})(.*)$")
+prefix_rx = re.compile(r"^((?:[cb]\S+\s+\S+\s+\d+,\s+\d+\s+\S+\s+\S+\s+)|(?:\S+\s+){5})(.*)$")
 link_rx = re.compile(r"^(.*?)(\s+(?:->|link to)\s+.*)$")
 try:
     for line in sys.stdin:
@@ -18642,7 +18741,11 @@ except BrokenPipeError:
                 BEGIN { lpat = tolower(ENVIRON["PAT"]) }
                 {
                     path = $0
-                    sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                    if ($0 ~ /^[cb]/ && $3 ~ /,$/) {
+                        sub(/^([^[:space:]]+[[:space:]]+){6}/, "", path)
+                    } else {
+                        sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                    }
                     if (substr($0, 1, 1) == "l" || substr($0, 1, 1) == "h") {
                         sub(/ (->|link to) .*$/, "", path)
                     }
@@ -18665,12 +18768,12 @@ except BrokenPipeError:
             else
                 if [ -n "$pattern_filter" ]; then
                     gzip -dc "$local_index_file" 2>/dev/null \
-                        | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([^[:space:]]+[[:space:]]+){5}//' \
+                        | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+|([^[:space:]]+[[:space:]]+){5})//' \
                         | grep --color="$grep_color" "${grep_filter_opts[@]}" -e "$pattern_filter" \
                         | "${pager_cmd[@]}" || true
                 else
                     gzip -dc "$local_index_file" 2>/dev/null \
-                        | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([^[:space:]]+[[:space:]]+){5}//' \
+                        | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+|([^[:space:]]+[[:space:]]+){5})//' \
                         | "${pager_cmd[@]}" || true
                 fi
             fi
@@ -18771,7 +18874,7 @@ except BrokenPipeError:
     fi
 
     local grep_color="auto"
-    [ "$use_pager" = true ] && [ "${pager_cmd[0]}" != "cat" ] && [ -t 1 ] && grep_color="always"
+    [ -t 1 ] && grep_color="always"
 
     _filter_stream_output() {
         local _pat="$1"
@@ -18798,7 +18901,7 @@ try:
     rx = re.compile(rx_pat, re.IGNORECASE)
 except re.error:
     rx = re.compile(re.escape(pat), re.IGNORECASE)
-prefix_rx = re.compile(r"^((?:\S+\s+){5})(.*)$")
+prefix_rx = re.compile(r"^((?:[cb]\S+\s+\S+\s+\d+,\s+\d+\s+\S+\s+\S+\s+)|(?:\S+\s+){5})(.*)$")
 link_rx = re.compile(r"^(.*?)(\s+(?:->|link to)\s+.*)$")
 try:
     for line in sys.stdin:
@@ -18824,7 +18927,11 @@ except BrokenPipeError:
                 BEGIN { lpat = tolower(ENVIRON["PAT"]) }
                 {
                     path = $0
-                    sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                    if ($0 ~ /^[cb]/ && $3 ~ /,$/) {
+                        sub(/^([^[:space:]]+[[:space:]]+){6}/, "", path)
+                    } else {
+                        sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                    }
                     if (substr($0, 1, 1) == "l" || substr($0, 1, 1) == "h") {
                         sub(/ (->|link to) .*$/, "", path)
                     }
@@ -19217,7 +19324,14 @@ find_file() {
             fi
         done
         if [ "$_has_new_cloud_idx" = true ]; then
-            for c_idx in "${_uncached_gpg_idxs[@]}"; do
+            local -a _probe_idxs=()
+            if [ ${#_uncached_gpg_idxs[@]} -gt 0 ]; then
+                _probe_idxs+=("${_uncached_gpg_idxs[0]}")
+                if [ ${#_uncached_gpg_idxs[@]} -gt 1 ]; then
+                    _probe_idxs+=("${_uncached_gpg_idxs[${#_uncached_gpg_idxs[@]}-1]}")
+                fi
+            fi
+            for c_idx in "${_probe_idxs[@]}"; do
                 [ -n "${ENCRYPTION_PASSWORD:-}" ] && break
                 ensure_sidecar_decryption_password "$c_idx" || true
             done
@@ -19254,7 +19368,7 @@ find_file() {
     fi
 
     local grep_color="auto"
-    [ "$use_pager" = true ] && [ "${pager_cmd[0]}" != "cat" ] && [ -t 1 ] && grep_color="always"
+    [ -t 1 ] && grep_color="always"
 
     echo "Searching for '${search_pattern}' across ${#archive_order[@]} backup index(es)..."
     echo "==============================================================================="
@@ -19292,7 +19406,11 @@ find_file() {
             _matched_lines=$(gzip -dc "$_gz_file" 2>/dev/null \
                 | awk '{
                     path = $0
-                    sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                    if ($0 ~ /^[cb]/ && $3 ~ /,$/) {
+                        sub(/^([^[:space:]]+[[:space:]]+){6}/, "", path)
+                    } else {
+                        sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                    }
                     if (substr($0, 1, 1) == "l" || substr($0, 1, 1) == "h") {
                         sub(/ (->|link to) .*$/, "", path)
                     }
@@ -19396,9 +19514,9 @@ find_file() {
 
                 ((global_match_idx++))
 
-                # Strip 5 leading whitespace-delimited columns (permissions, owner, size, date, time)
+                # Strip leading whitespace-delimited columns (6 for device nodes with "major, minor", 5 otherwise)
                 local path_part
-                path_part=$(sed -E 's/^([^[:space:]]+[[:space:]]+){5}//' <<< "$raw_line")
+                path_part=$(sed -E 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+|([^[:space:]]+[[:space:]]+){5})//' <<< "$raw_line")
                 local clean_path="$path_part"
                 if [[ "$raw_line" =~ ^[lh] ]]; then
                     clean_path=$(sed -E 's/ (->|link to) .*$//' <<< "$path_part")
@@ -20919,15 +21037,16 @@ journal_systemd_timer() {
     fi
     echo "==============================================================================="
 
+    local journal_rc=0
     if [ "$follow" = true ]; then
         trap ':' INT
         journalctl --user -u backup-home.service -n "$lines" -f || true
         install_signal_traps
     else
-        journalctl --user -u backup-home.service -n "$lines" --no-pager
+        journalctl --user -u backup-home.service -n "$lines" --no-pager || journal_rc=$?
     fi
     echo "==============================================================================="
-    return 0
+    return "$journal_rc"
 }
 
 
@@ -22428,3 +22547,1263 @@ check_config() {
     elif [ -d "$scratch_parent" ] && [ -w "$scratch_parent" ]; then
         report_ok "Scratch Directory" "${SCRATCH_DIR} will be created in writable parent (${scratch_parent})"
     else
+        report_fail "Scratch Directory" "Parent directory of ${SCRATCH_DIR} (${scratch_parent}) is not writable"
+    fi
+
+    local avail_kb
+    local target_space_dir="${SCRATCH_DIR}"
+    [ ! -d "$target_space_dir" ] && target_space_dir="${scratch_parent}"
+    avail_kb=$(df -Pk "${target_space_dir}" 2>/dev/null | awk 'NR==2 {print $4}')
+    if ! [[ "${MIN_FREE_SPACE_GB:-}" =~ ^[0-9]+$ ]]; then
+        report_fail "Scratch Free Space" "Invalid MIN_FREE_SPACE_GB='${MIN_FREE_SPACE_GB:-}' (expected non-negative integer)"
+    else
+        local min_kb=$(( 10#${MIN_FREE_SPACE_GB} * 1024 * 1024 ))
+        if [[ "$avail_kb" =~ ^[0-9]+$ ]]; then
+            local avail_hr req_hr
+            avail_hr=$(numfmt --to=iec --from-unit=1024 "${avail_kb}" 2>/dev/null || echo "$(( 10#${avail_kb} / 1024 / 1024 ))G")
+            req_hr=$(numfmt --to=iec --from-unit=1024 "${min_kb}" 2>/dev/null || echo "$(( 10#${min_kb} / 1024 / 1024 ))G")
+            if [ "$avail_kb" -ge "$min_kb" ]; then
+                report_ok "Scratch Free Space" "${avail_hr} available (minimum required: ${req_hr})"
+            else
+                report_fail "Scratch Free Space" "${avail_hr} available is less than configured MIN_FREE_SPACE_GB (${req_hr})"
+            fi
+        else
+            report_warn "Scratch Free Space" "Could not determine available disk space for ${SCRATCH_DIR}"
+        fi
+    fi
+
+    local log_dir
+    log_dir=$(dirname "$LOG_FILE")
+    if [ -d "$log_dir" ] && [ -w "$log_dir" ]; then
+        report_ok "Log File Location" "${LOG_FILE} (parent directory is writable)"
+    else
+        report_fail "Log File Location" "Parent directory of ${LOG_FILE} (${log_dir}) is not writable"
+    fi
+
+    if [ -n "$LOG_DIR" ]; then
+        if [ -d "$LOG_DIR" ]; then
+            local ldir_perms
+            ldir_perms=$(stat -L -c "%a" "$LOG_DIR" 2>/dev/null)
+            if [ "$ldir_perms" = "700" ]; then
+                report_ok "Multi-Run Log Directory" "${LOG_DIR} (permissions: 700, retention: ${LOG_RETENTION_COUNT:-14} runs)"
+            else
+                if [ "$opt_fix" = true ]; then
+                    if chmod 700 "$LOG_DIR" 2>/dev/null; then
+                        report_ok "Multi-Run Log Directory" "Corrected permissions on ${LOG_DIR} to 700 (--fix)"
+                    else
+                        report_fail "Multi-Run Log Directory" "Failed to set permissions 700 on ${LOG_DIR}"
+                    fi
+                else
+                    report_warn "Multi-Run Log Directory" "${LOG_DIR} has permissions ${ldir_perms} (expected 700; run with --fix)"
+                fi
+            fi
+        else
+            report_ok "Multi-Run Log Directory" "${LOG_DIR} will be initialized on first run (retention: ${LOG_RETENTION_COUNT:-14} runs)"
+        fi
+    fi
+
+    local lock_dir
+    lock_dir=$(dirname "$LOCK_FILE")
+    if [ -d "$lock_dir" ] && [ -w "$lock_dir" ]; then
+        report_ok "Lock File Location" "${LOCK_FILE} (directory is writable)"
+    else
+        report_fail "Lock File Location" "Parent directory of ${LOCK_FILE} (${lock_dir}) is not writable"
+    fi
+
+    # 4. Local Drive Destination
+    print_section "Local Drive Destination:"
+    if [ -z "$LOCAL_DRIVE_UUID" ]; then
+        report_info "Local Drive Destination" "Unconfigured (LOCAL_DRIVE_UUID is empty; backups will run in cloud-only mode)"
+    else
+        local drive_dev=""
+        if [ -b "/dev/disk/by-uuid/${LOCAL_DRIVE_UUID}" ]; then
+            drive_dev="/dev/disk/by-uuid/${LOCAL_DRIVE_UUID}"
+        elif command -v blkid &>/dev/null && blkid -U "${LOCAL_DRIVE_UUID}" &>/dev/null; then
+            drive_dev=$(blkid -U "${LOCAL_DRIVE_UUID}" 2>/dev/null)
+        fi
+
+        if [ -n "$drive_dev" ]; then
+            report_ok "Local Drive Device" "Partition detected at ${drive_dev} (UUID: ${LOCAL_DRIVE_UUID})"
+        else
+            report_warn "Local Drive Device" "Drive UUID ${LOCAL_DRIVE_UUID} not detected (drive unplugged or UUID changed)"
+        fi
+
+        local local_dest
+        if local_dest=$(get_local_backup_path --no-mount 2>/dev/null) && [ -n "$local_dest" ]; then
+            local actual_mount
+            actual_mount=$(findmnt -lnf -o TARGET -S UUID="${LOCAL_DRIVE_UUID}" 2>/dev/null)
+            [ -z "$actual_mount" ] && actual_mount="${local_dest%/*}"
+            report_ok "Local Drive Mount" "Mounted at ${actual_mount}"
+            if [ -d "$local_dest" ]; then
+                if [ -w "$local_dest" ]; then
+                    local drive_free_kb drive_free_hr
+                    drive_free_kb=$(df -Pk "$local_dest" 2>/dev/null | awk 'NR==2 {print $4}')
+                    drive_free_hr=$(numfmt --to=iec --from-unit=1024 "${drive_free_kb}" 2>/dev/null || echo "${drive_free_kb}K")
+                    report_ok "Local Backup Subdir" "${local_dest} is writable (${drive_free_hr} free)"
+                else
+                    report_fail "Local Backup Subdir" "${local_dest} exists but is not writable"
+                fi
+            else
+                local parent_check="${local_dest%/*}"
+                while [ -n "$parent_check" ] && [ "$parent_check" != "/" ] && [ ! -d "$parent_check" ]; do
+                    parent_check="${parent_check%/*}"
+                done
+                [ -z "$parent_check" ] && parent_check="$actual_mount"
+                if [ -w "$parent_check" ]; then
+                    report_ok "Local Backup Subdir" "${LOCAL_BACKUP_SUBDIR} will be created in ${actual_mount}"
+                else
+                    report_fail "Local Backup Subdir" "${parent_check} is mounted read-only or not writable"
+                fi
+            fi
+        else
+            if [ -n "$drive_dev" ]; then
+                if command -v udisksctl &>/dev/null; then
+                    report_warn "Local Drive Mount" "Drive partition connected but unmounted (udisksctl available for auto-mount on run)"
+                else
+                    report_warn "Local Drive Mount" "Drive partition connected but unmounted (udisksctl not found for unprivileged mounting)"
+                fi
+            else
+                report_info "Local Drive Mount" "External drive not connected; cloud-only backups will proceed if cloud is reachable"
+            fi
+        fi
+    fi
+
+    # 5. Cloud Remote Destination (rclone)
+    print_section "Cloud Remote Destination (rclone):"
+    if [ "${_BACKUP_DIR_MISSING_TRAILING_SLASH:-false}" = true ] || [[ "$BACKUP_DIR" != */ ]]; then
+        report_warn "Cloud Path Format" "BACKUP_DIR '${_BACKUP_DIR_RAW:-${BACKUP_DIR}}' is missing a trailing slash (appended automatically as '${BACKUP_DIR}')"
+    else
+        report_ok "Cloud Path Format" "BACKUP_DIR '${BACKUP_DIR}' has valid format"
+    fi
+
+    if [[ "$BACKUP_DIR" == *:* ]]; then
+        if command -v rclone &>/dev/null; then
+            local rclone_check_err
+            if rclone_check_err=$(rclone lsf --max-depth 1 "${RCLONE_QUERY_OPTS[@]}" "${BACKUP_DIR}" 2>&1); then
+                report_ok "Cloud Connectivity" "Remote '${BACKUP_DIR}' is reachable and authenticated"
+            else
+                local clean_err
+                clean_err=$(printf '%s\n' "$rclone_check_err" | grep -iE 'error|rateLimit|quota|unauthorized' | head -n 1 | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-80)
+                if [ -z "$clean_err" ]; then
+                    clean_err=$(printf '%s\n' "$rclone_check_err" | grep -v 'NOTICE:' | sed '/^[[:space:]]*$/d' | head -n 1 | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-80)
+                fi
+                if [ -z "$clean_err" ]; then
+                    clean_err=$(echo "$rclone_check_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-80)
+                fi
+                report_fail "Cloud Connectivity" "Failed connecting to '${BACKUP_DIR}': ${clean_err:-timeout or auth error}"
+            fi
+        else
+            report_fail "Cloud Connectivity" "rclone command is not installed"
+        fi
+    else
+        report_info "Cloud Destination" "BACKUP_DIR is a local path (${BACKUP_DIR}), not an rclone remote"
+    fi
+
+    report_ok "Rclone Chunk Size" "${RCLONE_DRIVE_CHUNK_SIZE} (upload cutoff: ${RCLONE_DRIVE_CHUNK_SIZE})"
+    report_ok "Rclone Multi-Threading" "${RCLONE_MULTI_THREAD_STREAMS:-4} parallel streams (cutoff: ${RCLONE_MULTI_THREAD_CUTOFF:-64M}) for large files"
+    if [ -n "$RCLONE_BWLIMIT" ]; then
+        report_ok "Rclone Bandwidth Limit" "Throttled to ${RCLONE_BWLIMIT}"
+    else
+        report_info "Rclone Bandwidth Limit" "Unlimited (RCLONE_BWLIMIT not set)"
+    fi
+    if [ ${#RCLONE_STREAM_OPTS[@]} -gt 0 ]; then
+        report_ok "Rclone Stream Resilience" "Active (${RCLONE_STREAM_OPTS[*]})"
+    else
+        report_info "Rclone Stream Resilience" "Disabled (RCLONE_STREAM_OPTS is empty)"
+    fi
+    if [ "$RCLONE_DRIVE_USE_TRASH" = "false" ] || [ "$RCLONE_DRIVE_USE_TRASH" = "0" ]; then
+        report_ok "Rclone Drive Trash" "Disabled (--drive-use-trash=false, permanent deletion)"
+    else
+        report_info "Rclone Drive Trash" "Enabled (deleted files moved to Google Drive trash)"
+    fi
+
+    # 6. Compression & Retention Settings
+    print_section "Compression & Retention Settings:"
+    local _zstd_lvl="${ZSTD_LEVEL:-6}"
+    if [[ "$_zstd_lvl" =~ ^[0-9]+$ ]] && [ "$_zstd_lvl" -ge 1 ] && [ "$_zstd_lvl" -le 22 ]; then
+        if [ "$_zstd_lvl" -gt 19 ]; then
+            report_ok "Zstd Level" "Level ${_zstd_lvl} (ultra mode enabled)"
+        else
+            report_ok "Zstd Level" "Level ${_zstd_lvl}"
+        fi
+    else
+        report_fail "Zstd Level" "Invalid ZSTD_LEVEL '${_zstd_lvl}' (must be integer 1 to 22)"
+    fi
+
+    if [ "$ZSTD_LONG" = true ] || [ "$ZSTD_LONG" = "1" ]; then
+        report_ok "Zstd Long Matching" "Enabled (window log 27 / 128MB)"
+    elif [ "$ZSTD_LONG" = false ] || [ "$ZSTD_LONG" = "0" ]; then
+        report_ok "Zstd Long Matching" "Disabled"
+    elif [[ "$ZSTD_LONG" =~ ^[0-9]+$ ]] && [ "$ZSTD_LONG" -ge 10 ] && [ "$ZSTD_LONG" -le 31 ]; then
+        report_ok "Zstd Long Matching" "Enabled (window log ${ZSTD_LONG})"
+    else
+        report_fail "Zstd Long Matching" "Invalid ZSTD_LONG '${ZSTD_LONG}' (must be true/false or window log 10-31)"
+    fi
+
+    report_ok "Zstd Decompress Memory" "${ZSTD_DECOMPRESS_MEMORY}"
+
+    local _ret_mode="${RETENTION_MODE,,}"
+    if [ "$_ret_mode" = "tiered" ] || [ "$_ret_mode" = "gfs" ]; then
+        local _tiered_err=""
+        if _tiered_err=$(validate_tiered_retention_limits 2>&1); then
+            report_ok "Retention Policy" "Tiered GFS (hourly=${RETENTION_HOURLY:-0}, daily=${RETENTION_DAILY:-7}, weekly=${RETENTION_WEEKLY:-4}, monthly=${RETENTION_MONTHLY:-6}, yearly=${RETENTION_YEARLY:-1}, keep_intraday=${RETENTION_KEEP_INTRADAY:-true})"
+        else
+            report_fail "Retention Policy" "${_tiered_err:-Invalid tiered/GFS retention limits}"
+        fi
+    elif [ "$_ret_mode" = "count" ]; then
+        report_ok "Retention Policy" "Count-based mode"
+        local _cloud_keep="${CLOUD_KEEP_COUNT:-10}"
+        if [[ "$_cloud_keep" =~ ^[0-9]+$ ]] && [ "$_cloud_keep" -gt 0 ]; then
+            report_ok "Cloud Retention" "Retain ${_cloud_keep} newest archives"
+        else
+            report_fail "Cloud Retention" "Invalid CLOUD_KEEP_COUNT '${_cloud_keep}' (must be positive integer)"
+        fi
+
+        local _local_keep="${LOCAL_KEEP_COUNT:-10}"
+        if [[ "$_local_keep" =~ ^[0-9]+$ ]] && [ "$_local_keep" -gt 0 ]; then
+            report_ok "Local Retention" "Retain ${_local_keep} newest archives"
+        else
+            report_fail "Local Retention" "Invalid LOCAL_KEEP_COUNT '${_local_keep}' (must be positive integer)"
+        fi
+    else
+        report_fail "Retention Policy" "Invalid RETENTION_MODE '${RETENTION_MODE}' (must be 'count', 'tiered', or 'gfs')"
+    fi
+
+    # Pinned Archives (Retention Holds) Check
+    local local_pinned_count=0 cloud_pinned_count=0 pres_pinned_count=0
+    local -A _unique_pinned_map=()
+    local _pin_f
+    local local_dest_check
+    if local_dest_check=$(get_local_backup_path --no-mount 2>/dev/null) && [ -d "$local_dest_check" ]; then
+        while IFS= read -r _pin_f; do
+            [ -z "$_pin_f" ] && continue
+            ((local_pinned_count++))
+            _unique_pinned_map["$_pin_f"]=1
+        done < <(find "$local_dest_check" -maxdepth 1 -type f -name "${TARBALL_BASENAME}_*.pinned" -printf "%f\n" 2>/dev/null | grep -E "$(get_pinned_filename_regex)" || true)
+    fi
+    local -a _pres_dirs=()
+    [ -n "${SCRATCH_DIR:-}" ] && [ -d "$SCRATCH_DIR" ] && _pres_dirs+=("$SCRATCH_DIR")
+    [ -d "$SOURCE_DIR" ] && [ "${SOURCE_DIR%/}" != "${SCRATCH_DIR%/}" ] && _pres_dirs+=("$SOURCE_DIR")
+    if [ ${#_pres_dirs[@]} -gt 0 ]; then
+        while IFS= read -r _pin_f; do
+            [ -z "$_pin_f" ] && continue
+            ((pres_pinned_count++))
+            _unique_pinned_map["$_pin_f"]=1
+        done < <(find "${_pres_dirs[@]}" -maxdepth 1 -type f -name "${TARBALL_BASENAME}_*.pinned" -printf "%f\n" 2>/dev/null | sort -u | grep -E "$(get_pinned_filename_regex)" || true)
+    fi
+    if command -v rclone &>/dev/null && { [[ "$BACKUP_DIR" == *:* ]] || [ -d "$BACKUP_DIR" ]; }; then
+        while IFS= read -r _pin_f; do
+            [ -z "$_pin_f" ] && continue
+            ((cloud_pinned_count++))
+            _unique_pinned_map["$_pin_f"]=1
+        done < <(rclone lsf --files-only --max-depth 1 "${RCLONE_QUERY_OPTS[@]}" --include "${TARBALL_BASENAME}_*.pinned" "$BACKUP_DIR" 2>/dev/null | grep -E "$(get_pinned_filename_regex)" || true)
+    fi
+    local total_pinned="${#_unique_pinned_map[@]}"
+    if [ "$total_pinned" -gt 0 ]; then
+        report_ok "Retention Holds" "${total_pinned} unique pinned archive(s) active (local: ${local_pinned_count}, preserved: ${pres_pinned_count}, cloud: ${cloud_pinned_count})"
+    else
+        report_info "Retention Holds" "No archives currently pinned (use 'pin' to exempt archives from rotation)"
+    fi
+
+    if [ "$GENERATE_MANIFEST" = true ] || [ "$GENERATE_MANIFEST" = "1" ]; then
+        report_ok "Manifest Generation" "Enabled (.manifest.json companion metadata)"
+    else
+        report_info "Manifest Generation" "Disabled (GENERATE_MANIFEST=${GENERATE_MANIFEST})"
+    fi
+
+    if [ "$GENERATE_FILE_INDEX" = true ] || [ "$GENERATE_FILE_INDEX" = "1" ]; then
+        report_ok "File List Indexing" "Enabled (.files.gz sidecars for fast find-file/list-files)"
+    else
+        report_info "File List Indexing" "Disabled (GENERATE_FILE_INDEX=${GENERATE_FILE_INDEX})"
+    fi
+
+    if [[ "${ENCRYPT_FILE_INDEX:-true}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]] || \
+       [[ "${ENCRYPT_MANIFEST:-true}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]]; then
+        report_ok "Sidecar Encryption" "Enabled (index=${ENCRYPT_FILE_INDEX:-true}, manifest=${ENCRYPT_MANIFEST:-true})"
+    else
+        report_info "Sidecar Encryption" "Disabled (set ENCRYPT_SIDECARS=true to GPG-encrypt cloud sidecars)"
+    fi
+
+    # Post-Backup Auto-Verification Mode
+    case "$AUTO_VERIFY_BACKUP" in
+        checksum|quick)
+            report_ok "Auto Verification" "Checksum-only enabled (fast SHA-256 sidecar validation)"
+            ;;
+        checksum-local)
+            report_ok "Auto Verification" "Checksum-only enabled (forced local SHA-256 sidecar validation)"
+            ;;
+        checksum-cloud)
+            report_ok "Auto Verification" "Checksum-only enabled (forced cloud SHA-256 sidecar validation)"
+            ;;
+        local|true|1)
+            report_ok "Auto Verification" "Full decryption stream & tar structure validation (local)"
+            ;;
+        cloud)
+            report_ok "Auto Verification" "Full decryption stream & tar structure validation (cloud)"
+            ;;
+        false|0|none|"")
+            report_info "Auto Verification" "Disabled (post-backup verification skipped)"
+            ;;
+        *)
+            report_warn "Auto Verification" "Unrecognized AUTO_VERIFY_BACKUP setting '${AUTO_VERIFY_BACKUP}'"
+            ;;
+    esac
+
+    case "${STREAM_CLOUD_RESTORE:-auto}" in
+        auto)
+            report_ok "Cloud Restore Mode" "Adaptive auto mode (stages when scratch space permits; streams with inline SHA-256 check when constrained)"
+            ;;
+        true|1|stream)
+            report_ok "Cloud Restore Mode" "Direct streaming mode (single-pass rclone cat stream with inline SHA-256 check)"
+            ;;
+        false|0|stage)
+            report_ok "Cloud Restore Mode" "Staged download mode (always stages archive in scratch space before extraction)"
+            ;;
+        *)
+            report_warn "Cloud Restore Mode" "Unrecognized STREAM_CLOUD_RESTORE setting '${STREAM_CLOUD_RESTORE}'"
+            ;;
+    esac
+
+    # Pre-Restore Checksum Verification Mode
+    case "$RESTORE_VERIFY_CHECKSUM" in
+        true|1|local|auto)
+            report_ok "Restore Checksum" "Enabled (single-pass SHA-256 validation for local, staged, and streamed cloud archives)"
+            ;;
+        cloud|all)
+            report_ok "Restore Checksum" "Enabled (single-pass SHA-256 validation for all archives)"
+            ;;
+        false|0|none|"")
+            report_info "Restore Checksum" "Disabled (pre-restore checksum validation skipped by default)"
+            ;;
+        *)
+            report_warn "Restore Checksum" "Unrecognized RESTORE_VERIFY_CHECKSUM setting '${RESTORE_VERIFY_CHECKSUM}'"
+            ;;
+    esac
+
+    # Restore Fast Occurrence Mode
+    case "${RESTORE_FAST_OCCURRENCE:-auto}" in
+        auto)
+            report_ok "Fast Single-File Restore" "Adaptive (passes --occurrence=1 automatically for exact non-wildcard file restores)"
+            ;;
+        true|1|yes)
+            report_ok "Fast Single-File Restore" "Enabled (always passes --occurrence=1 for selective extractions)"
+            ;;
+        false|0|no)
+            report_info "Fast Single-File Restore" "Disabled (always scans full archive to the end)"
+            ;;
+        *)
+            report_warn "Fast Single-File Restore" "Unrecognized RESTORE_FAST_OCCURRENCE setting '${RESTORE_FAST_OCCURRENCE}'"
+            ;;
+    esac
+
+    case "${RUNNING_APPS_ACTION:-close}" in
+        prompt|ask)
+            report_ok "Apps Consistency (Interactive)" "Interactive prompt mode (prompts user when run in terminal)"
+            ;;
+        close|kill|terminate)
+            report_ok "Apps Consistency (Interactive)" "Auto-close mode (3-stage graceful termination with ${RUNNING_APPS_SETTLE_TIMEOUT:-25}s timeout)"
+            ;;
+        sync|warn|flush)
+            report_ok "Apps Consistency (Interactive)" "Filesystem sync mode (apps remain running; disk buffers flushed)"
+            ;;
+        ignore|skip|none|false|0)
+            report_info "Apps Consistency (Interactive)" "Disabled (running apps detection skipped)"
+            ;;
+        *)
+            report_warn "Apps Consistency (Interactive)" "Unrecognized RUNNING_APPS_ACTION setting '${RUNNING_APPS_ACTION}'"
+            ;;
+    esac
+
+    local eff_unattended_raw="${UNATTENDED_APPS_ACTION:-}"
+    local eff_unattended_note=""
+    if [ -z "$eff_unattended_raw" ]; then
+        local _base_apps_act="${RUNNING_APPS_ACTION:-close}"
+        if [ "$_base_apps_act" = "prompt" ] || [ "$_base_apps_act" = "ask" ]; then
+            if [ "${RESTART_CLOSED_APPS:-false}" = "true" ] || [ "${RESTART_CLOSED_APPS:-false}" = "1" ]; then
+                eff_unattended_raw="close"
+                eff_unattended_note=" (auto: RESTART_CLOSED_APPS=true)"
+            else
+                eff_unattended_raw="sync"
+                eff_unattended_note=" (fallback for prompt)"
+            fi
+        else
+            eff_unattended_raw="$_base_apps_act"
+        fi
+    fi
+    case "$eff_unattended_raw" in
+        close|kill|terminate)
+            report_ok "Apps Consistency (Unattended)" "Auto-close mode (${eff_unattended_raw}${eff_unattended_note})"
+            ;;
+        sync|warn|flush)
+            report_ok "Apps Consistency (Unattended)" "Filesystem sync mode (${eff_unattended_raw}${eff_unattended_note})"
+            ;;
+        ignore|skip|none|false|0)
+            report_info "Apps Consistency (Unattended)" "Disabled (${eff_unattended_raw}${eff_unattended_note})"
+            ;;
+        *)
+            report_warn "Apps Consistency (Unattended)" "Unrecognized UNATTENDED_APPS_ACTION '${eff_unattended_raw}'"
+            ;;
+    esac
+
+    if [ "${RESTART_CLOSED_APPS:-false}" = "true" ] || [ "${RESTART_CLOSED_APPS:-false}" = "1" ]; then
+        report_ok "Apps Relaunch" "Enabled (closed applications will be automatically relaunched after archive creation)"
+    else
+        report_info "Apps Relaunch" "Disabled (closed applications will not be automatically restarted; enable with RESTART_CLOSED_APPS=true)"
+    fi
+
+    if [ "${SQLITE_WAL_CHECKPOINT:-true}" = "true" ] || [ "${SQLITE_WAL_CHECKPOINT:-true}" = "1" ]; then
+        if command -v sqlite3 &>/dev/null; then
+            report_ok "SQLite Checkpoint" "Enabled (safe passive WAL checkpointing active via sqlite3)"
+        else
+            report_info "SQLite Checkpoint" "Enabled, but sqlite3 is not installed (install sqlite3 for passive WAL flushing)"
+        fi
+    else
+        report_info "SQLite Checkpoint" "Disabled (SQLITE_WAL_CHECKPOINT=false)"
+    fi
+
+    # Check which target applications are currently active (excluding defunct zombies)
+    local active_target_apps=()
+    local check_apps=("${TARGET_RUNNING_APPS[@]}")
+    [ ${#check_apps[@]} -eq 0 ] && check_apps=("${DEFAULT_TARGET_RUNNING_APPS[@]}")
+    local a
+    for a in "${check_apps[@]}"; do
+        [ -z "$a" ] && continue
+        if get_active_app_pids "$a" &>/dev/null; then
+            active_target_apps+=("$a")
+        fi
+    done
+    if [ ${#active_target_apps[@]} -gt 0 ]; then
+        report_info "Active Applications" "Currently running: ${active_target_apps[*]}"
+    else
+        report_ok "Active Applications" "No monitored database/browser applications running"
+    fi
+
+    _validate_email_list() {
+        local _raw="$1"
+        local _count=0 _addr
+        while IFS= read -r _addr || [ -n "$_addr" ]; do
+            _addr="${_addr#"${_addr%%[![:space:]]*}"}"
+            _addr="${_addr%"${_addr##*[![:space:]]}"}"
+            [ -z "$_addr" ] && continue
+            if [[ ! "$_addr" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+                return 1
+            fi
+            ((_count++))
+        done < <(printf '%s' "$_raw" | tr ',;' '\n')
+        [ "$_count" -gt 0 ]
+    }
+
+    # Failure Email Alerting Check
+    local alert_recip="${ALERT_EMAIL:-${NOTIFICATION_EMAIL:-}}"
+    local email_active=false
+    if [ -n "$alert_recip" ]; then
+        email_active=true
+        if _validate_email_list "$alert_recip"; then
+            report_ok "Failure Email Alert" "Configured: ${alert_recip}"
+        else
+            report_warn "Failure Email Alert" "Unusual email format: ${alert_recip}"
+        fi
+    else
+        report_info "Failure Email Alert" "Disabled (ALERT_EMAIL not set; configure to receive error emails)"
+    fi
+
+    # Success Email Notification Check
+    if [[ "${ALERT_ON_SUCCESS}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]]; then
+        local success_recip="${SUCCESS_EMAIL:-${ALERT_EMAIL:-${NOTIFICATION_EMAIL:-}}}"
+        if [ -n "$success_recip" ]; then
+            email_active=true
+            if _validate_email_list "$success_recip"; then
+                report_ok "Success Email Alert" "Enabled: ${success_recip}"
+            else
+                report_warn "Success Email Alert" "Enabled, but unusual email format: ${success_recip}"
+            fi
+        else
+            report_warn "Success Email Alert" "Enabled (ALERT_ON_SUCCESS=true), but neither SUCCESS_EMAIL nor ALERT_EMAIL is configured"
+        fi
+    else
+        report_info "Success Email Alert" "Disabled (set ALERT_ON_SUCCESS=\"true\" in config or use --email-on-success)"
+    fi
+
+    if [ "$email_active" = true ]; then
+        local found_mta=""
+        local configured_mailer="${MAIL_COMMAND:-auto}"
+        if [ "$configured_mailer" != "auto" ]; then
+            local _m_bin="${configured_mailer%% *}"
+            if command -v "$_m_bin" &>/dev/null; then
+                found_mta="custom: ${configured_mailer} ($(command -v "$_m_bin"))"
+            else
+                report_warn "Mail Transport" "Configured MAIL_COMMAND '${_m_bin}' not found in PATH"
+            fi
+        else
+            local mta
+            for mta in msmtp mailx mail; do
+                if command -v "$mta" &>/dev/null; then
+                    found_mta="$mta ($(command -v "$mta"))"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$found_mta" ]; then
+            report_ok "Mail Transport" "MTA detected: ${found_mta}"
+        elif [ "$configured_mailer" = "auto" ]; then
+            report_warn "Mail Transport" "No mail agent found (install msmtp, mailx, or mail)"
+        fi
+
+        local alert_sender="${ALERT_FROM:-${NOTIFICATION_FROM:-${MAIL_FROM:-}}}"
+        local sender_source="explicit"
+        local _active_mta_bin="" _msmtp_cmd=""
+        if [ "$configured_mailer" != "auto" ]; then
+            _msmtp_cmd="${configured_mailer%% *}"
+            _active_mta_bin=$(basename -- "$_msmtp_cmd")
+        elif [ -n "$found_mta" ]; then
+            _active_mta_bin="${found_mta%% *}"
+            _msmtp_cmd="$_active_mta_bin"
+        fi
+        if [ -z "$alert_sender" ] && [ "$_active_mta_bin" = "msmtp" ] && command -v "$_msmtp_cmd" &>/dev/null; then
+            local -a _msmtp_probe_args=(-P)
+            local _msmtp_has_acct=false
+            if [ "$configured_mailer" != "auto" ]; then
+                local -a _mc_parts=()
+                read -ra _mc_parts <<< "$configured_mailer"
+                local _mci=1
+                while [ "$_mci" -lt "${#_mc_parts[@]}" ]; do
+                    case "${_mc_parts[$_mci]}" in
+                        -a|--account)
+                            if [ $((_mci + 1)) -lt "${#_mc_parts[@]}" ]; then
+                                _msmtp_probe_args+=(-a "${_mc_parts[$((_mci + 1))]}")
+                                _msmtp_has_acct=true
+                                _mci=$((_mci + 2))
+                                continue
+                            fi
+                            ;;
+                        -a?*)
+                            _msmtp_probe_args+=(-a "${_mc_parts[$_mci]#-a}")
+                            _msmtp_has_acct=true
+                            ;;
+                        --account=*)
+                            _msmtp_probe_args+=(-a "${_mc_parts[$_mci]#*=}")
+                            _msmtp_has_acct=true
+                            ;;
+                        -C|--file)
+                            if [ $((_mci + 1)) -lt "${#_mc_parts[@]}" ]; then
+                                _msmtp_probe_args+=(-C "${_mc_parts[$((_mci + 1))]}")
+                                _mci=$((_mci + 2))
+                                continue
+                            fi
+                            ;;
+                        -C?*)
+                            _msmtp_probe_args+=(-C "${_mc_parts[$_mci]#-C}")
+                            ;;
+                        --file=*)
+                            _msmtp_probe_args+=(-C "${_mc_parts[$_mci]#*=}")
+                            ;;
+                    esac
+                    _mci=$((_mci + 1))
+                done
+            fi
+            [ "$_msmtp_has_acct" = false ] && _msmtp_probe_args+=(-a default)
+            alert_sender=$("$_msmtp_cmd" "${_msmtp_probe_args[@]}" </dev/null 2>/dev/null | awk -F' = ' '$1 == "from" && $2 != "(not set)" {print $2; exit}')
+            [ -n "$alert_sender" ] && sender_source="auto-detected from msmtp"
+        fi
+        if [ -n "$alert_sender" ]; then
+            report_ok "Email Sender" "${alert_sender} (${sender_source})"
+        else
+            report_warn "Email Sender" "${CURRENT_USER}@${BACKUP_HOST} (unqualified sender; set ALERT_FROM to avoid SMTP 550 rejection)"
+        fi
+    fi
+
+    # Size Change Email Alert Check
+    if [[ "${ALERT_ON_SIZE_CHANGE}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]]; then
+        if ! [[ "${SIZE_CHANGE_THRESHOLD:-15}" =~ ^[0-9]+$ ]] || [ "$((10#${SIZE_CHANGE_THRESHOLD:-15}))" -le 0 ]; then
+            report_fail "Size Change Alert" "Invalid SIZE_CHANGE_THRESHOLD '${SIZE_CHANGE_THRESHOLD}' (must be a positive integer percentage)"
+        else
+            local size_recip="${ALERT_EMAIL:-${NOTIFICATION_EMAIL:-}}"
+            if [ -n "$size_recip" ]; then
+                if _validate_email_list "$size_recip"; then
+                    report_ok "Size Change Alert" "Enabled: ${size_recip} (threshold: ±${SIZE_CHANGE_THRESHOLD:-15}%)"
+                else
+                    report_warn "Size Change Alert" "Enabled, but unusual email format: ${size_recip}"
+                fi
+            else
+                report_info "Size Change Alert" "Enabled (threshold: ±${SIZE_CHANGE_THRESHOLD:-15}%), inactive until ALERT_EMAIL is configured"
+            fi
+        fi
+    else
+        report_info "Size Change Alert" "Disabled (set ALERT_ON_SIZE_CHANGE=\"true\" in config or use --alert-on-size-change)"
+    fi
+    unset -f _validate_email_list 2>/dev/null || true
+
+    # 7. Dependencies
+    print_section "Tools & Dependencies:"
+    local req_tools=("tar" "rclone" "gpg" "pkill" "pgrep" "hostname" "zstd" "findmnt" "flock" "df" "awk" "numfmt" "sha256sum" "gzip" "python3")
+    local missing_req=()
+    local tool
+    for tool in "${req_tools[@]}"; do
+        if ! command -v "$tool" &>/dev/null; then
+            missing_req+=("$tool")
+        fi
+    done
+    if [ ${#missing_req[@]} -eq 0 ]; then
+        report_ok "Required Dependencies" "All core utilities present (${#req_tools[@]} tools verified)"
+    else
+        report_fail "Required Dependencies" "Missing required utilities: ${missing_req[*]}"
+    fi
+
+    if tar --help 2>&1 | grep -q -- '--exclude-tag-all'; then
+        report_ok "Tar Capability" "GNU tar supports --exclude-tag-all and --exclude-ignore-recursive"
+    else
+        report_warn "Tar Capability" "Installed tar does not appear to support --exclude-tag-all (GNU tar recommended)"
+    fi
+
+    local opt_tools=("dconf" "flatpak" "pipx" "apt-mark" "debconf-get-selections" "dnf" "systemd-inhibit" "notify-send" "udisksctl" "sqlite3" "pv" "ionice")
+    local present_opt=() missing_opt=()
+    for tool in "${opt_tools[@]}"; do
+        if command -v "$tool" &>/dev/null; then
+            present_opt+=("$tool")
+        else
+            missing_opt+=("$tool")
+        fi
+    done
+    if [ ${#missing_opt[@]} -eq 0 ]; then
+        report_ok "Optional Helpers" "All optional integrations available (${#opt_tools[@]} tools)"
+    else
+        report_info "Optional Helpers" "Present: ${present_opt[*]}; not installed: ${missing_opt[*]}"
+    fi
+
+    if [ "$ENABLE_PROCESS_PRIORITY" = true ] || [ "$ENABLE_PROCESS_PRIORITY" = "1" ]; then
+        report_ok "Process Priority Control" "Enabled (renice 19 + ionice class 2 priority 7 active for non-disruptive execution)"
+    else
+        report_info "Process Priority Control" "Disabled (ENABLE_PROCESS_PRIORITY=false)"
+    fi
+
+    if [ "$ENABLE_PV" = true ] || [ "$ENABLE_PV" = "1" ] || [ "$ENABLE_PV" = "auto" ]; then
+        if command -v pv &>/dev/null; then
+            report_ok "Terminal Progress (pv)" "Active (Pipe Viewer integrated for real-time throughput)"
+        else
+            report_info "Terminal Progress (pv)" "Enabled (${ENABLE_PV}), but pv is not installed (install pv for live throughput)"
+        fi
+    else
+        report_info "Terminal Progress (pv)" "Disabled (ENABLE_PV=false)"
+    fi
+
+    # 8. Systemd User Timer & Service
+    print_section "Systemd User Timer & Service:"
+    if command -v systemctl &>/dev/null; then
+        local timer_installed=false
+        if systemctl --user list-unit-files backup-home.timer &>/dev/null; then
+            timer_installed=true
+        fi
+
+        if [ "$timer_installed" = true ]; then
+            local timer_active timer_enabled
+            timer_active=$(systemctl --user is-active backup-home.timer 2>/dev/null)
+            timer_active="${timer_active:-inactive}"
+            timer_enabled=$(systemctl --user is-enabled backup-home.timer 2>/dev/null)
+            timer_enabled="${timer_enabled:-disabled}"
+            if [ "$timer_active" = "active" ] && [ "$timer_enabled" = "enabled" ]; then
+                local next_run
+                next_run=$(systemctl --user list-timers --no-legend backup-home.timer 2>/dev/null | awk '{print $1, $2, $3, $4}')
+                report_ok "Systemd Timer" "Active & enabled (next run: ${next_run:-unknown})"
+            else
+                report_warn "Systemd Timer" "Installed but currently ${timer_active} / ${timer_enabled}"
+            fi
+        else
+            report_info "Systemd Timer" "Not installed (use 'backup_script.sh install-timer' to enable automated daily backups)"
+        fi
+    else
+        report_info "Systemd Timer" "systemctl command not found (systemd not in use)"
+    fi
+
+    echo
+    echo "==============================================================================="
+    echo "  Diagnostic Summary"
+    echo "==============================================================================="
+    printf "  Total Checks : %d\n" "$total_checks"
+    printf "  %bPassed       : %d%b\n" "$c_green" "$pass_count" "$c_reset"
+    if [ "$warn_count" -gt 0 ]; then
+        printf "  %bWarnings     : %d%b\n" "$c_yellow" "$warn_count" "$c_reset"
+    else
+        printf "  Warnings     : %d\n" "$warn_count"
+    fi
+    if [ "$fail_count" -gt 0 ]; then
+        printf "  %bFailures     : %d%b\n" "$c_red" "$fail_count" "$c_reset"
+    else
+        printf "  Failures     : %d\n" "$fail_count"
+    fi
+    echo "-------------------------------------------------------------------------------"
+    local summary_rc=0
+    if [ "$fail_count" -eq 0 ]; then
+        if [ "$warn_count" -eq 0 ]; then
+            printf "  %bResult: All checks passed! Configuration and environment are in excellent health.%b\n" "${c_bold}${c_green}" "$c_reset"
+        else
+            printf "  %bResult: Configuration is operational with %d non-critical warning(s).%b\n" "${c_bold}${c_yellow}" "$warn_count" "$c_reset"
+        fi
+        summary_rc=0
+    else
+        printf "  %bResult: Found %d critical issue(s) that should be resolved before backing up.%b\n" "${c_bold}${c_red}" "$fail_count" "$c_reset"
+        summary_rc=1
+    fi
+    echo "==============================================================================="
+
+    unset -f report_ok report_warn report_fail report_info print_section 2>/dev/null
+    return "$summary_rc"
+}
+
+
+#---
+#   FUNCTION:  test_email()
+#  DESCRIPTION:  Dispatches a test notification to verify MTA delivery and recipient reachability.
+#---
+test_email() {
+    local -a pos_args=()
+    local local_dry_run="${DRY_RUN:-false}"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --help|-h|help)
+                echo "Usage: $0 test-email [--dry-run] [recipient@example.com] [sender@example.com]"
+                echo "Dispatches a test notification to verify MTA delivery and recipient reachability."
+                return 0
+                ;;
+            --dry-run|-n)
+                local_dry_run="true"
+                shift
+                ;;
+            --)
+                shift
+                while [ $# -gt 0 ]; do
+                    pos_args+=("$1")
+                    shift
+                done
+                ;;
+            -*)
+                echo "ERROR: Unknown option for test-email: $1. Run '$0 test-email --help' for usage." >&2
+                return 1
+                ;;
+            *)
+                pos_args+=("$1")
+                shift
+                ;;
+        esac
+    done
+
+    local recipient="${pos_args[0]:-${SUCCESS_EMAIL:-${ALERT_EMAIL:-${NOTIFICATION_EMAIL:-}}}}"
+    local custom_sender="${pos_args[1]:-}"
+    if [ -z "$recipient" ]; then
+        echo "ERROR: No recipient email address specified." >&2
+        echo "Usage: $0 test-email <recipient@example.com> [sender@example.com]" >&2
+        echo "Or configure ALERT_EMAIL in ${CONFIG_FILE:-~/.config/backup_script/config}" >&2
+        return 1
+    fi
+
+    if [ "$local_dry_run" = "true" ]; then
+        echo "[DRY-RUN] Would send test notification email to ${recipient}${custom_sender:+ from ${custom_sender}}."
+        log_message "[DRY-RUN] Simulated test notification email to ${recipient}."
+        return 0
+    fi
+
+    echo "Sending test notification email to ${recipient}..."
+    local old_alert_email="$ALERT_EMAIL"
+    local old_alert_from="$ALERT_FROM"
+    local old_sent="$EMAIL_ALERT_SENT"
+    ALERT_EMAIL="$recipient"
+    [ -n "$custom_sender" ] && ALERT_FROM="$custom_sender"
+    EMAIL_ALERT_SENT=0
+
+    local timestamp_str
+    timestamp_str=$(date '+%Y-%m-%d %H:%M:%S %Z')
+    local subject="[BACKUP TEST] ${BACKUP_HOST}: Test Notification (${timestamp_str})"
+    local test_body
+    test_body=$(cat << EOF
+================================================================================
+  AUTOMATED BACKUP TEST NOTIFICATION
+================================================================================
+Host:             ${BACKUP_HOST}
+User:             ${CURRENT_USER}
+Date & Time:      ${timestamp_str}
+Script Version:   ${SCRIPT_VERSION}
+Log File:         ${LOG_FILE}
+================================================================================
+
+This is an automated test from backup_script.sh on ${BACKUP_HOST} to verify
+email delivery configuration (MTA, credentials, and recipient reachability).
+
+If you are receiving this message, your backup email alerting system is
+configured and working properly!
+
+================================================================================
+EOF
+)
+
+    if send_email_message "$subject" "$test_body" "$recipient" "${custom_sender:-$ALERT_FROM}"; then
+        echo "Test email successfully dispatched to ${recipient}."
+        ALERT_EMAIL="$old_alert_email"
+        ALERT_FROM="$old_alert_from"
+        EMAIL_ALERT_SENT="$old_sent"
+        return 0
+    else
+        echo "ERROR: Failed to dispatch test email to ${recipient}." >&2
+        ALERT_EMAIL="$old_alert_email"
+        ALERT_FROM="$old_alert_from"
+        EMAIL_ALERT_SENT="$old_sent"
+        return 1
+    fi
+}
+
+
+#---
+#   FUNCTION:  test_notification()
+#  DESCRIPTION:  Dispatches a test notification to verify desktop (Wayland/X11)
+#                and headless fallback delivery channels.
+#---
+test_notification() {
+    if [[ "${1:-}" =~ ^(--help|-h|help)$ ]]; then
+        echo "Usage: $0 test-notification [urgency] [title] [message]"
+        echo
+        echo "Test desktop and headless notification delivery channels."
+        echo "  urgency    Notification urgency level: low, normal (default), critical"
+        echo "  title      Custom notification title (default: 'Backup Script Test')"
+        echo "  message    Custom notification body text"
+        return 0
+    fi
+
+    local urgency="${1:-normal}"
+    local title="${2:-Backup Script Test}"
+    local message="${3:-This is a test notification from backup_script.sh to verify desktop and headless notification delivery.}"
+
+    echo "==============================================================================="
+    echo "  Notification Delivery Test"
+    echo "==============================================================================="
+    echo "Urgency: ${urgency}"
+    echo "Title:   ${title}"
+    echo "Message: ${message}"
+    echo "==============================================================================="
+
+    send_notification "$urgency" "$title" "$message"
+    local rc=$?
+    echo
+    echo "Notification routine completed (exit code ${rc}). Check your desktop or 'journalctl -t backup_script'."
+    return "$rc"
+}
+
+
+#---
+#   FUNCTION:  show_main_menu()
+#  DESCRIPTION:  Displays the main interactive menu.
+#---
+show_main_menu() {
+    local _initial_enc_pass="${ENCRYPTION_PASSWORD:-}"
+    local _initial_preserve_archive="${PRESERVE_ARCHIVE:-false}"
+    local _initial_dry_run="${DRY_RUN:-false}"
+    while true; do
+        echo -e "\n========================\n  System Utility Menu\n========================"
+        local preserved_count
+        preserved_count=$(get_preserved_archives | wc -l)
+        if [ "$preserved_count" -gt 0 ]; then
+            echo "* NOTICE: ${preserved_count} preserved archive(s) from failed upload(s) in ${SCRATCH_DIR:-${SOURCE_DIR}} (Select 11 to manage)"
+        fi
+        echo "1. Backup Home Directory"
+        echo "2. Restore Home Directory"
+        echo "3. Restore System Packages & State (restore-system)"
+        echo "4. Verify Backup Integrity"
+        echo "5. List Available Backups"
+        echo "6. View Backup Manifest / Summary"
+        echo "7. Backup Trends & Storage Analytics"
+        echo "8. View Files Inside Archive (list-files)"
+        echo "9. Search Across All Backups (find-file)"
+        echo "10. Compare Two Backups / Drift (diff-backups)"
+        if [ "$preserved_count" -gt 0 ]; then
+            echo "11. Manage Preserved Archives (* ${preserved_count} pending *)"
+        else
+            echo "11. Manage Preserved Archives"
+        fi
+        echo "12. Manage Pinned Archives (Retention Hold)"
+        echo "13. Systemd Backup Timer (Schedule/Status)"
+        echo "14. Check Configuration & Environment"
+        echo "15. Initialize Configuration File"
+        echo "16. Send Test Email Notification"
+        echo "17. Export Rclone Cloud Config (Disaster Recovery Escrow)"
+        echo "18. Export GPG Encryption Keys (Disaster Recovery Escrow)"
+        echo "19. Exit"
+        local choice=""
+        if ! read -r -p "Please enter your choice [1-19]: " choice; then
+            echo -e "\nExiting."
+            break
+        fi
+
+        case $choice in
+            1) execute_with_inhibit backup ;;
+            2) execute_with_inhibit restore ;;
+            3) execute_with_inhibit restore-system ;;
+            4) execute_with_inhibit verify ;;
+            5) list_backups ;;
+            6) display_manifest ;;
+            7) show_backup_stats ;;
+            8) execute_with_inhibit list-files ;;
+            9) execute_with_inhibit find-file ;;
+            10) execute_with_inhibit diff ;;
+            11) execute_with_inhibit manage-preserved ;;
+            12) execute_with_inhibit manage-pinned ;;
+            13) manage_systemd_timer ;;
+            14) check_config ;;
+            15) init_config ;;
+            16) test_email ;;
+            17) export_rclone_config ;;
+            18) export_gpg_keys ;;
+            19) echo "Exiting."; break ;;
+            *) echo "Invalid option." ;;
+        esac
+
+        # Reset per-operation state between interactive menu actions
+        EMAIL_ALERT_SENT=0
+        LOG_INITIALIZED=0
+        CURRENT_RUN_LOG=""
+        ENCRYPTION_PASSWORD="$_initial_enc_pass"
+        PRESERVE_ARCHIVE="$_initial_preserve_archive"
+        DRY_RUN="$_initial_dry_run"
+        EXPECTED_RESTORE_SHA256=""
+        CURRENT_TEMP_ARCHIVE=""
+        CURRENT_ENCRYPTED_ARCHIVE=""
+        CURRENT_SHA256_FILE=""
+        CURRENT_MANIFEST_FILE=""
+        CURRENT_FILE_INDEX_FILE=""
+        CURRENT_PIN_FILE=""
+        ACTUALLY_CLOSED_APPS=()
+        SAVED_APP_REAL_EXES=()
+        SAVED_APP_DISPLAY=""
+        SAVED_APP_WAYLAND_DISPLAY=""
+        SAVED_APP_XAUTHORITY=""
+        SAVED_APP_DBUS_ADDRESS=""
+        SAVED_APP_DESKTOP=""
+        SAVED_APP_SESSION_TYPE=""
+        SAVED_APP_XDG_RUNTIME_DIR=""
+        invalidate_cloud_lsf_cache
+    done
+}
+
+
+
+#==============================================================================
+# MODULE: main_dispatcher.sh
+#==============================================================================
+if [ "$_IS_SOURCED" = true ]; then
+    unset _IS_SOURCED
+    return 0 2>/dev/null
+fi
+unset _IS_SOURCED
+#------------------------------------------------------------------------------
+#  Main Script
+#------------------------------------------------------------------------------
+
+# If '--dry-run' or '-n' is passed as the first argument, normalize and only set DRY_RUN for supported commands
+if [ "${1:-}" = "--dry-run" ] || [ "${1:-}" = "-n" ]; then
+    shift
+    # If explicit 'backup' followed '--dry-run'/'-n', keep 'backup' and forward '-n'
+    if [ "${1:-}" = "backup" ]; then
+        export DRY_RUN="true"
+        shift
+        set -- "backup" "-n" "$@"
+    elif [ $# -eq 0 ]; then
+        export DRY_RUN="true"
+        set -- "backup" "-n"
+    elif [[ "${1:-}" == -* ]]; then
+        case "$1" in
+            --init-config)
+                export DRY_RUN="true"
+                ;;
+            -h|--help|--version|-V|--bundle|-l|--list)
+                # Known top-level flag; do not prepend backup or leak DRY_RUN
+                ;;
+            *)
+                export DRY_RUN="true"
+                set -- "backup" "-n" "$@"
+                ;;
+        esac
+    else
+        case "$1" in
+            restore|restore-system|restore_system|system-restore|system_restore|manage-preserved|clean-preserved|pin|unpin|\
+            init-config|init_config|check-config|check_config|test-config|verify-config|\
+            install-timer|install_timer|uninstall-timer|uninstall_timer|remove-timer|remove_timer|timer|systemd-timer|\
+            export-rclone-config|export_rclone_config|rclone-config|export-rclone|\
+            export-gpg-keys|export_gpg_keys|export-keys|export-gpg|\
+            test-email|test_email|send-test-email)
+                export DRY_RUN="true"
+                ;;
+            *)
+                echo "WARNING: --dry-run / -n is not supported for '${1}'; ignoring dry-run flag." >&2
+                ;;
+        esac
+    fi
+elif [ $# -gt 0 ] && [[ "${1:-}" == -* ]]; then
+    # If invoked with leading options (e.g. -v, --pin, etc.) without an explicit subcommand
+    case "$1" in
+        -h|--help|--version|-V|--bundle|--init-config|-l|--list)
+            # Known top-level flag
+            ;;
+        *)
+            set -- "backup" "$@"
+            ;;
+    esac
+fi
+
+
+
+# Handle help and version options early before dependency checking or signal traps
+case "${1:-}" in
+    version|--version|-V)
+        echo "backup_script.sh version ${SCRIPT_VERSION}"
+        exit 0
+        ;;
+    help|-h|--help)
+        echo "backup_script.sh version ${SCRIPT_VERSION}"
+        echo
+        echo "Usage: $0 [command] [options]"
+        echo
+        echo "Commands:"
+        echo "  bundle [target]               Bundle modular libraries into a single self-contained standalone executable"
+        echo "  backup [opts]                 Create and upload an encrypted backup of the home directory"
+        echo "                                Options:"
+        echo "                                  --dry-run, -n                     Simulate backup and rotation without creating/deleting files"
+        echo "                                  --alert-email, -ae <email>        Recipient email address to notify if backup fails"
+        echo "                                  --email-on-success                Send email notification on successful backup"
+        echo "                                  --no-email-on-success             Do not send email notification on successful backup"
+        echo "                                  --alert-on-size-change            Send email alert if backup size changes by >= threshold% (default: on)"
+        echo "                                  --no-alert-on-size-change         Disable email alerts for backup size changes"
+        echo "                                  --size-change-threshold <pct>     Percentage threshold for size change alerts (default: 15)"
+        echo "                                  --success-email, -se <email>      Recipient email address for success notifications"
+        echo "                                  --alert-from, -af <email>         Sender email address for failure/success notifications"
+        echo "                                  --apps-action, -aa <mode>         Running applications consistency action"
+        echo "                                                                    ('close', 'prompt', 'sync', or 'ignore')"
+        echo "                                  --unattended-apps-action, -uaa    Action for unattended/timer runs ('close', 'sync', 'ignore')"
+        echo "                                  --close-apps                      Gracefully terminate running target apps (default)"
+        echo "                                  --prompt-apps                     Prompt whether to close running apps interactively"
+        echo "                                  --no-close-apps                   Keep running apps open; flush buffers via sync"
+        echo "                                  --restart-apps, -ra               Relaunch apps closed for consistency after backup"
+        echo "                                  --no-restart-apps, -nra           Do not relaunch closed apps after backup"
+        echo "                                  --sqlite-checkpoint               Perform passive SQLite WAL checkpoints before sync (default)"
+        echo "                                  --no-sqlite-checkpoint            Disable passive SQLite WAL checkpoints"
+        echo "                                  --exclude-tag, -et <tag>          Add per-directory exclusion tag (default: .nobackup)"
+        echo "                                  --no-exclude-tags                 Disable per-directory tag exclusion"
+        echo "                                  --exclude-ignore, -ei <file>      Add recursive ignore pattern file (default: .backupignore)"
+        echo "                                  --no-exclude-ignore               Disable per-directory recursive ignore rules"
+        echo "                                  --asymmetric, --pubkey [key]      Use GPG public-key encryption (no password required)"
+        echo "                                  --symmetric, --passphrase         Use symmetric passphrase encryption (default)"
+        echo "                                  --hybrid [key]                    Encrypt with both public key and symmetric passphrase"
+        echo "                                  --recipient, -r <key>             Add GPG recipient key ID, fingerprint, or email"
+        echo "                                  --aead-algo <algo>                AEAD authenticated encryption algo ('OCB', 'EAX', 'none')"
+        echo "                                  --no-aead                         Disable AEAD; use legacy CFB+MDC encryption packets"
+        echo "                                  --pin [reason]                    Pin archive (retention hold) to exempt it from rotation"
+        echo "                                  --pin-reason, -pr <text>          Specify reason/label for pinned archive"
+        echo "                                  --verify, -v [source]             Verify archive integrity immediately after creation"
+        echo "                                                                    (optional source: 'auto', 'local', or 'cloud')"
+        echo "                                  --verify-checksum, -vc [source]   Fast SHA-256 sidecar checksum verification after creation"
+        echo "                                  --no-verify                       Skip post-backup verification"
+        echo "                                  --mirror-cloud                    Mirror script and RESTORE_README.txt to cloud (default: true)"
+        echo "                                  --no-mirror-cloud                 Disable mirroring script and cheatsheet to cloud"
+        echo "                                  --mirror-local                    Mirror script and RESTORE_README.txt to local drive (default: true)"
+        echo "                                  --no-mirror-local                 Disable mirroring script and cheatsheet to local drive"
+        echo "                                  --retention-hourly <N>            Retain N hourly snapshots in tiered retention"
+        echo "                                  --keep-intraday                   Keep all intra-day snapshots on active backup date (default)"
+        echo "                                  --no-keep-intraday                Prune intra-day snapshots to 1 per day even on active date"
+        echo "  restore [archive|path] [opts] Interactively select and restore a backup, or selectively extract"
+        echo "                                specific files, directories, or wildcard patterns without full restore."
+        echo "                                Options:"
+        echo "                                  --interactive, -i, --browse       Browse and select files from archive index interactively"
+        echo "                                  --path, -p, --pattern <pattern>   Specific file, folder, or wildcard pattern"
+        echo "                                                                    (can be specified multiple times)"
+        echo "                                  --dest, -d, --target <dir>        Destination directory (default: $SOURCE_DIR)"
+        echo "                                  --source, -s <local|cloud>        Force restore source (local drive or cloud)"
+        echo "                                  --archive, -a <name|path>         Specify archive filename, path, or 'latest'"
+        echo "                                  --occurrence[=N], -oc [N]         Process only Nth occurrence (default: 1); stops"
+        echo "                                                                    archive decompression immediately after finding match"
+        echo "                                  --no-occurrence                   Scan complete archive for duplicates (disable early exit)"
+        echo "                                  --verify-checksum, -vc            Verify SHA-256 sidecar checksum before restore"
+        echo "                                  --no-verify-checksum, --no-vc     Skip pre-restore SHA-256 sidecar check"
+        echo "                                  --stream                          Force single-pass cloud streaming without staging to scratch"
+        echo "                                  --no-stream, --stage              Force downloading archive to scratch directory before extracting"
+        echo "                                  --yes, -y, --batch                Non-interactive batch mode (auto-confirm prompts)"
+        echo "  restore-system [archive|dir]  Extract and restore system packages, flatpaks, pipx, dconf desktop"
+        echo "                                settings, systemd user units, and crontab from an archive or dir."
+        echo "                                [archive|dir] can be: 'latest', a path to an archive, or '--dir <path>'."
+        echo "                                Options:"
+        echo "                                  --dir <path>                      Path to existing state directory (e.g. ~/.system_state)"
+        echo "                                  --source, -s <local|cloud>        Force archive restore source"
+        echo "                                  --yes, -y, --batch                Non-interactive batch mode (auto-confirm prompts)"
+        echo "  verify [target] [source] [opts] Verify integrity of a backup archive without disk writes"
+        echo "                                [target] can be: 'latest', 'local', 'cloud', a filename, or a direct file path."
+        echo "                                [source] optional: 'local' or 'cloud' to force verification source."
+        echo "                                Options:"
+        echo "                                  --checksum-only, -c, --quick      Fast SHA-256 sidecar checksum check"
+        echo "                                                                    (detects bit-rot without decryption/passphrase)"
+        echo "                                Runs non-interactively if target is specified or stdin is non-interactive."
+        echo "  list, -l, --list              List available local and cloud backups"
+        echo "  pin [archive|latest] [opts]   Set a retention hold on an archive to prevent deletion during rotation"
+        echo "                                [archive] can be: 'latest' (default), an archive filename, or direct file path."
+        echo "                                Options:"
+        echo "                                  --reason, -r <text>               Specify pin reason / retention note"
+        echo "                                  --source, -s <all|local|cloud>    Target destination (default: all)"
+        echo "  unpin [archive] [opts]        Remove retention hold from an archive, allowing normal rotation to prune it"
+        echo "                                [archive] can be: an archive filename, or direct file path (or interactive prompt)."
+        echo "                                Options:"
+        echo "                                  --source, -s <all|local|cloud>    Target destination (default: all)"
+        echo "                                  --yes, -y                         Non-interactive batch mode (bypass confirmation)"
+        echo "  pinned, list-pinned [opts]    List all currently pinned archives with retention holds and metadata"
+        echo "                                Options: --json, -j                 (structured JSON output)"
+        echo "                                         --source, -s <all|local|cloud>"
+        echo "  manage-pinned                 Interactive menu to list, pin, and unpin backup archives"
+        echo "  manifest [archive|path]       View lightweight JSON backup manifest & inventory without decryption"
+        echo "                                [archive] can be: 'latest' (default), an archive filename, or direct file path."
+        echo "                                Options: --json, -j (print raw JSON output)"
+        echo "  stats, trends [opts]          Show historical backup trends, size growth, and analytics"
+        echo "                                Options:"
+        echo "                                  --source, -s <auto|local|cloud|all|path>"
+        echo "                                  --limit, -n <count>               (default: 15, 0 for all)"
+        echo "                                  --json, -j                        (structured JSON output)"
+        echo "                                  --csv                             (CSV export)"
+        echo "  list-files [archive] [pat]    List or search files inside a backup archive (local, cloud, or file path)"
+        echo "                                [archive] can be: 'latest', 'local', 'cloud', a filename, or a direct file path."
+        echo "                                [pat] is an optional pattern to filter files (e.g. '.bashrc', '*.pdf')."
+        echo "                                Options: --long, -l (detailed listing with permissions, owner, size)"
+        echo "                                         --no-pager (disable pager)"
+        echo "  find-file <pat> [opts]        Search for files across ALL backup archives using fast companion indexes"
+        echo "                                [pat] is the pattern or regex to search (e.g. 'resume.docx', '*.kdbx')."
+        echo "                                Options: --restore, -r             Select and restore a matching file directly"
+        echo "                                         --dest, -d, --target <dir> Destination directory (default: prompt)"
+        echo "                                         --source, -s <auto|local|cloud|all>"
+        echo "                                         --long, -l                (detailed listing with permissions, owner, size)"
+        echo "                                         --limit, -n <count>       (limit matches per archive)"
+        echo "                                         --no-pager                (disable pager)"
+        echo "                                         --yes, -y, --batch        (auto-confirm single match restore)"
+        echo "  diff-backups [arc1] [arc2]    Compare two backup archives to identify added, removed, and"
+        echo "                                modified files and size drift without decrypting archives"
+        echo "                                [arc1] [arc2] can be: archive names, paths, or 'latest', 'previous'."
+        echo "                                If omitted, automatically compares the two newest backups."
+        echo "                                Options:"
+        echo "                                  --stat, --summary                 Summary statistics only (no file list)"
+        echo "                                  --added, -a                       Show only added files"
+        echo "                                  --removed, -d, --deleted          Show only removed files"
+        echo "                                  --modified, -m                    Show only modified files"
+        echo "                                  --filter, -f <pattern>            Filter files by keyword or regex pattern"
+        echo "                                  --min-size, --threshold <size>    Show only files with delta >= size (e.g. 10M, 1G)"
+        echo "                                  --sort <path|delta|size>          Sort files by path, size delta, or file size"
+        echo "                                  --source, -s <auto|local|cloud|all>"
+        echo "                                  --json, -j                        Structured JSON output"
+        echo "                                  --csv                             CSV export"
+        echo "                                  --no-pager                        Disable terminal pagination"
+        echo "  manage-preserved [opt]        Manage, retry upload, or delete preserved failed-upload archives"
+        echo "                                [opt] can be: '--retry' (or -r), '--delete' (or -d), or '--list' (or -l)."
+        echo "                                Runs interactively if no option is specified."
+        echo "  clean-preserved               Delete all preserved failed-upload archives and sidecars"
+        echo "  check-config [opts]           Validate configuration, permissions, paths, destinations, and tools"
+        echo "                                Options:"
+        echo "                                  --fix, -f                         Auto-correct directory and file permissions"
+        echo "                                  --quiet, -q                       Only report warnings and errors"
+        echo "  install-timer [schedule]      Install and enable a systemd --user timer (default: daily at 00:45:00)"
+        echo "  status-timer                  Show status and next run time of the systemd backup timer"
+        echo "  journal-timer [lines|-f]      Show recent journal logs for the systemd backup service"
+        echo "  uninstall-timer               Disable and remove the systemd backup timer and service units"
+        echo "  timer [status|journal|install|remove] Manage systemd backup timer interactively or via subcommand"
+        echo "  test-email [addr] [sender]    Send a test email notification to verify MTA delivery and recipient reachability"
+        echo "  test-notification [urg] [title] [msg] Send a test desktop/headless notification to verify delivery"
+        echo "  init-config [path] [--force]  Generate a template configuration file with all configurable settings"
+        echo "  export-rclone-config [target] Export rclone configuration file for disaster recovery escrow (chmod 600)"
+        echo "  export-gpg-keys [target_dir]  Export ASCII-armored GPG public and secret keys for disaster recovery (chmod 600)"
+        echo "  version, --version, -V        Display script version"
+        echo "  help, -h, --help              Display this help message"
+        echo
+        echo "Run without arguments to launch the interactive menu."
+        exit 0
+        ;;
+esac
+
+# Trap signals and exit to ensure lock release and temporary file cleanup.
+# Signals convert to a conventional 128+N exit status (so systemd/cron see a
+# failure, not success); cleanup() itself runs once, from the EXIT trap.
+install_signal_traps
+trap cleanup EXIT
+
+case "${1:-}" in
+    bundle|--bundle|make-bundle)
+        bundle_standalone_script "${@:2}"
+        exit $?
+        ;;
+    init-config|--init-config|init_config)
+        init_config "${@:2}"
+        exit $?
+        ;;
+    check-config|check_config|test-config|verify-config)
+        check_config "${@:2}"
+        exit $?
+        ;;
+    test-email|test_email|send-test-email)
+        test_email "${@:2}"
+        exit $?
+        ;;
+    test-notification|test_notification|send-test-notification)
+        test_notification "${@:2}"
+        exit $?
+        ;;
+    export-rclone-config|export_rclone_config|rclone-config|export-rclone)
+        export_rclone_config "${@:2}"
+        exit $?
+        ;;
+    export-gpg-keys|export_gpg_keys|export-keys|export-gpg)
+        export_gpg_keys "${@:2}"
+        exit $?
+        ;;
+esac
+
+check_dependencies
+
+if [ -n "${1:-}" ]; then
+    case "$1" in
+        list|-l|--list)
+            list_backups "${@:2}"
+            exit $?
+            ;;
+        pinned|list-pinned|list_pinned)
+            list_pinned_archives "${@:2}"
+            exit $?
+            ;;
+        manifest|show-manifest|view-manifest|info)
+            display_manifest "${@:2}"
+            exit $?
+            ;;
+        stats|trends|history|analytics)
+            show_backup_stats "${@:2}"
+            exit $?
+            ;;
+        install-timer|install_timer)
+            install_systemd_timer "${@:2}"
+            exit $?
+            ;;
+        status-timer|status_timer)
+            status_systemd_timer "${@:2}"
+            exit $?
+            ;;
+        journal-timer|journal_timer|logs-timer|logs_timer)
+            journal_systemd_timer "${@:2}"
+            exit $?
+            ;;
+        uninstall-timer|uninstall_timer|remove-timer|remove_timer)
+            uninstall_systemd_timer "${@:2}"
+            exit $?
+            ;;
+        timer|systemd-timer)
+            manage_systemd_timer "${@:2}"
+            exit $?
+            ;;
+        list-files|list_files|view-archive|view_archive|list-contents|list_contents|contents|\
+        find-file|find_file|search-file|search_file|\
+        diff-backups|diff_backups|backup-diff|backup_diff|drift|diff|\
+        backup|restore|restore-system|restore_system|system-restore|system_restore|verify|manage-preserved|clean-preserved|pin|unpin|manage-pinned|manage_pinned)
+            execute_with_inhibit "$1" "${@:2}"
+            exit $?
+            ;;
+        *)
+            echo "Invalid action: $1. Run '$0 --help' for usage." >&2
+            exit 1
+            ;;
+    esac
+else
+    show_main_menu
+fi
