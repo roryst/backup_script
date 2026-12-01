@@ -5,7 +5,7 @@
 #
 #   DESCRIPTION:  Self-contained single-file bundle generated from modular libraries.
 #                 Version: 11.9.1
-#                 Generated on: 2026-11-28 01:54:11
+#                 Generated on: 2026-12-01 09:57:11
 #
 #==============================================================================
 SCRIPT_IS_STANDALONE=true
@@ -397,18 +397,11 @@ if [ -z "${DISPLAY:-}" ]; then
 fi
 
 # The lockfile to prevent multiple instances from running.
-# Determines path dynamically: prefers XDG_RUNTIME_DIR (/run/user/<UID>) if present and writable,
-# otherwise falls back to a user-owned 0700 directory (${CONFIG_DIR}).
+# Uses a single deterministic path in ${CONFIG_DIR} (0700) across both interactive
+# and headless/cron sessions to prevent split-brain lockfiles when /run/user/<UID>
+# appears or disappears between runs.
 if [ -z "${LOCK_FILE:-}" ]; then
-    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ] && [ -w "${XDG_RUNTIME_DIR}" ]; then
-        LOCK_FILE="${XDG_RUNTIME_DIR}/backup_${CURRENT_USER}.lock"
-    else
-        if [ ! -d "${CONFIG_DIR}" ]; then
-            mkdir -p "${CONFIG_DIR}" 2>/dev/null || true
-        fi
-        chmod 700 "${CONFIG_DIR}" 2>/dev/null || true
-        LOCK_FILE="${CONFIG_DIR}/backup.lock"
-    fi
+    LOCK_FILE="${CONFIG_DIR}/backup.lock"
 fi
 
 # Rclone chunk size and upload cutoff for cloud transfers (default: 256M)
@@ -1145,16 +1138,13 @@ send_email_message() {
                 printf "\n%s\n" "$email_body"
             } | "${mailer_cmd[@]}" "${msmtp_args[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
             ;;
-        mailx)
+        mailx|mail)
             if [ "$valid_env_sender" = true ] && [ "$sender_is_fallback" = false ]; then
-                printf "%s\n" "$email_body" | "${mailer_cmd[@]}" -s "$subject" -r "$env_sender" -- "${recipients[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
-            else
-                printf "%s\n" "$email_body" | "${mailer_cmd[@]}" -s "$subject" -- "${recipients[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
-            fi
-            ;;
-        mail)
-            if [ "$valid_env_sender" = true ] && [ "$sender_is_fallback" = false ]; then
-                printf "%s\n" "$email_body" | "${mailer_cmd[@]}" -s "$subject" -r "$env_sender" -- "${recipients[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
+                if "${mailer_cmd[0]}" --version 2>/dev/null | grep -qi 'mailutils'; then
+                    printf "%s\n" "$email_body" | "${mailer_cmd[@]}" -s "$subject" -a "From: ${sender}" -- "${recipients[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
+                else
+                    printf "%s\n" "$email_body" | "${mailer_cmd[@]}" -s "$subject" -r "$env_sender" -- "${recipients[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
+                fi
             else
                 printf "%s\n" "$email_body" | "${mailer_cmd[@]}" -s "$subject" -- "${recipients[@]}" 200>&- 2>> "$LOG_FILE" || send_rc=$?
             fi
@@ -1753,7 +1743,10 @@ acquire_lock() {
     local action="${1:-operation}"
     local lock_dir
     lock_dir=$(dirname "$LOCK_FILE")
-    [ -d "$lock_dir" ] || mkdir -p "$lock_dir" 2>/dev/null || true
+    if [ ! -d "$lock_dir" ]; then
+        mkdir -p "$lock_dir" 2>/dev/null || true
+        [ "$lock_dir" = "${CONFIG_DIR:-}" ] && [ -O "$lock_dir" ] && chmod 700 "$lock_dir" 2>/dev/null || true
+    fi
     # Open lock file on FD 200 and acquire kernel-level non-blocking exclusive lock.
     # Note: When spawning persistent background or GUI processes (e.g. in relaunch_closed_applications),
     # FD 200 must be explicitly closed with '200>&-' to prevent child processes from inheriting the flock.
@@ -2181,8 +2174,8 @@ execute_with_inhibit() {
             --reason|--pin-reason|-pr|--path|--exact-path|-p|--dest|--archive|-a|--source|-s|--config|--log|--output|-o|\
             --email|--alert-email|-ae|--success-email|-se|--alert-from|-af|--from|--running-apps|--unattended-apps|\
             --apps-action|-aa|--unattended-apps-action|-uaa|--exclude-tag|-et|--exclude-ignore|-ei|\
-            --size-change-threshold|--zstd-level|--aead-algo|--aead|--hourly|--daily|--weekly|--monthly|--yearly|\
-            --retention-hourly|--retention-daily|--retention-weekly|--retention-monthly|--retention-yearly|\
+            --size-change-threshold|--size-threshold|--zstd-level|--aead-algo|--aead|--hourly|--daily|--weekly|--monthly|--yearly|\
+            --retention-mode|--retention-hourly|--retention-daily|--retention-weekly|--retention-monthly|--retention-yearly|\
             --keep|--limit|--days|--bwlimit|--exclude|--exclude-from|--pattern|--grep|--filter|--min-size|\
             --format|--mode|--password-file|--gpg-recipient|--recipient|--remote|--dir|--target|--to)
                 (( _i++ ))
@@ -2240,7 +2233,10 @@ execute_with_inhibit() {
     if [ "$_effective_dry_run" != true ] && [ "${INHIBITED:-0}" -ne 1 ] && [ "${LOCK_HELD:-0}" -ne 1 ]; then
         local _lock_dir
         _lock_dir=$(dirname "$LOCK_FILE")
-        [ -d "$_lock_dir" ] || mkdir -p "$_lock_dir" 2>/dev/null || true
+        if [ ! -d "$_lock_dir" ]; then
+            mkdir -p "$_lock_dir" 2>/dev/null || true
+            [ "$_lock_dir" = "${CONFIG_DIR:-}" ] && [ -O "$_lock_dir" ] && chmod 700 "$_lock_dir" 2>/dev/null || true
+        fi
         if ! { exec 201<>"$LOCK_FILE"; } 2>/dev/null; then
             log_message "ERROR: Failed to open lockfile '${LOCK_FILE}' for ${action}."
             echo "ERROR: Failed to open lockfile '${LOCK_FILE}'. Check directory permissions and disk space." >&2
@@ -2605,14 +2601,28 @@ except Exception:
         except OSError:
             pass
     sys.exit(1)
-' "$manifest_file" "$dest_key" "$status" 2>/dev/null && return 0
+' "$manifest_file" "$dest_key" "$status" 2>/dev/null
+        return $?
     fi
 
-    # Fallback: escape JSON string characters first (\, ", newlines/CR), then escape sed replacement metacharacters (\, &, /)
-    local json_escaped sed_escaped
+    # Fallback when python3 is unavailable: escape JSON string characters (\, ", newlines/CR) and sed metacharacters
+    local _key_re="\"${dest_key}\":[[:space:]]*\"(\\\\.|[^\"\\])*\""
+    if ! grep -qE "$_key_re" "$manifest_file" 2>/dev/null; then
+        return 1
+    fi
+    local json_escaped sed_escaped mf_dir tmp_mf
     json_escaped=$(printf '%s' "$status" | tr '\r\n' '  ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
     sed_escaped=$(printf '%s' "$json_escaped" | sed -e 's/[\/&\\]/\\&/g')
-    sed -i -E "s/\"${dest_key}\":[[:space:]]*\"(\\\\.|[^\"\\])*\"/\"${dest_key}\": \"${sed_escaped}\"/g" "$manifest_file" 2>/dev/null || true
+    mf_dir=$(dirname -- "$manifest_file")
+    tmp_mf=$(umask 077 && mktemp "${mf_dir}/.manifest_tmp_XXXXXX" 2>/dev/null) || return 1
+    if sed -E "s/${_key_re}/\"${dest_key}\": \"${sed_escaped}\"/g" "$manifest_file" > "$tmp_mf" 2>/dev/null; then
+        chmod 600 "$tmp_mf" 2>/dev/null || true
+        if mv -f "$tmp_mf" "$manifest_file" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    rm -f "$tmp_mf" 2>/dev/null || true
+    return 1
 }
 
 
@@ -2668,29 +2678,20 @@ get_cached_or_cloud_sidecar() {
     sidecar_name="$(basename "$sidecar_name")"
     local base_sidecar="${sidecar_name%.gpg}"
 
-    _emit_sidecar_path() {
-        if [ -n "$out_var" ]; then
-            printf -v "$out_var" '%s' "$1"
-        else
-            echo "$1"
-        fi
-    }
-    trap 'if [ "${FUNCNAME[0]:-}" = "get_cached_or_cloud_sidecar" ]; then trap - RETURN; unset -f _emit_sidecar_path 2>/dev/null; fi' RETURN
-
     if ensure_sidecar_cache_dir; then
         local cached_file="${SIDECAR_CACHE_DIR}/${base_sidecar}"
         local has_valid_pending_cache=false
         if [ -s "$cached_file" ]; then
             if [[ "$base_sidecar" == *.gz ]]; then
                 if gzip -t "$cached_file" 2>/dev/null; then
-                    _emit_sidecar_path "$cached_file"
+                    if [ -n "$out_var" ]; then printf -v "$out_var" '%s' "$cached_file"; else echo "$cached_file"; fi
                     return 0
                 fi
                 rm -f "$cached_file" 2>/dev/null
             elif [[ "$base_sidecar" == *.json ]]; then
                 if grep -q '^[[:space:]]*{' "$cached_file" 2>/dev/null; then
                     if ! grep -q '"cloud_backup":[[:space:]]*"Pending"' "$cached_file" 2>/dev/null; then
-                        _emit_sidecar_path "$cached_file"
+                        if [ -n "$out_var" ]; then printf -v "$out_var" '%s' "$cached_file"; else echo "$cached_file"; fi
                         return 0
                     fi
                     has_valid_pending_cache=true
@@ -2698,7 +2699,7 @@ get_cached_or_cloud_sidecar() {
                     rm -f "$cached_file" 2>/dev/null
                 fi
             else
-                _emit_sidecar_path "$cached_file"
+                if [ -n "$out_var" ]; then printf -v "$out_var" '%s' "$cached_file"; else echo "$cached_file"; fi
                 return 0
             fi
         fi
@@ -2773,9 +2774,18 @@ get_cached_or_cloud_sidecar() {
         if [ "${BASH_SUBSHELL:-0}" -gt 0 ] && { [ -z "$_cur_sc_exit_trap" ] || [[ "$_cur_sc_exit_trap" == *"'cleanup' EXIT" ]]; }; then
             _SUBSHELL_SIDECAR_TMP_DL=""
             _SUBSHELL_SIDECAR_TMP_GPG=""
-            trap 'rm -f "${_SUBSHELL_SIDECAR_TMP_DL:-}" "${_SUBSHELL_SIDECAR_TMP_GPG:-}" 2>/dev/null || true' EXIT
+            trap 'rm -f "${_SUBSHELL_SIDECAR_TMP_DL:-}" "${_SUBSHELL_SIDECAR_TMP_GPG:-}" 2>/dev/null || true; [ -n "${_SUBSHELL_SIDECAR_TMP_DL:-}" ] && rm -f "${_SUBSHELL_SIDECAR_TMP_DL}".dec.* 2>/dev/null || true' EXIT
             _set_sc_subshell_trap=true
         fi
+        _untrack_sc_tmp() {
+            local _tf _ti
+            for _tf in "$@"; do
+                [ -z "$_tf" ] && continue
+                for _ti in "${!CURRENT_GENERIC_TMP_FILES[@]}"; do
+                    [ "${CURRENT_GENERIC_TMP_FILES[_ti]:-}" = "$_tf" ] && unset 'CURRENT_GENERIC_TMP_FILES[_ti]'
+                done
+            done
+        }
         local rem_cand
         for rem_cand in "${remote_candidates[@]}"; do
             local tmp_dl="" tmp_gpg=""
@@ -2783,29 +2793,33 @@ get_cached_or_cloud_sidecar() {
             CURRENT_GENERIC_TMP_FILES+=("$tmp_dl")
             [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL="$tmp_dl"
             if [[ "$rem_cand" == *.gpg ]]; then
-                tmp_gpg=$(mktemp "${cached_file}.gpg.tmp.XXXXXX") || { rm -f "$tmp_dl" 2>/dev/null; [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL=""; continue; }
+                tmp_gpg=$(mktemp "${cached_file}.gpg.tmp.XXXXXX") || { rm -f "$tmp_dl" 2>/dev/null; _untrack_sc_tmp "$tmp_dl"; [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL=""; continue; }
                 CURRENT_GENERIC_TMP_FILES+=("$tmp_gpg")
                 [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_GPG="$tmp_gpg"
                 if rclone cat "${RCLONE_STREAM_OPTS[@]}" "${BACKUP_DIR}${rem_cand}" > "$tmp_gpg" 2>/dev/null && [ -s "$tmp_gpg" ]; then
                     if decrypt_sidecar_file "$tmp_gpg" "$tmp_dl"; then
                         rm -f "$tmp_gpg" 2>/dev/null
+                        _untrack_sc_tmp "$tmp_gpg"
                         [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_GPG=""
                         if { [[ "$base_sidecar" != *.gz ]] || gzip -t "$tmp_dl" 2>/dev/null; } && \
                            { [[ "$base_sidecar" != *.json ]] || grep -q '^[[:space:]]*{' "$tmp_dl" 2>/dev/null; }; then
                             chmod 600 "$tmp_dl" 2>/dev/null || true
                             if mv -f "$tmp_dl" "$cached_file" 2>/dev/null; then
+                                _untrack_sc_tmp "$tmp_dl"
+                                unset -f _untrack_sc_tmp 2>/dev/null
                                 if [ "$_set_sc_subshell_trap" = true ]; then
                                     trap - EXIT
                                     _SUBSHELL_SIDECAR_TMP_DL=""
                                     _SUBSHELL_SIDECAR_TMP_GPG=""
                                 fi
-                                _emit_sidecar_path "$cached_file"
+                                if [ -n "$out_var" ]; then printf -v "$out_var" '%s' "$cached_file"; else echo "$cached_file"; fi
                                 return 0
                             fi
                         fi
                     fi
                 fi
                 rm -f "$tmp_gpg" "$tmp_dl" 2>/dev/null
+                _untrack_sc_tmp "$tmp_gpg" "$tmp_dl"
                 if [ "$_set_sc_subshell_trap" = true ]; then
                     _SUBSHELL_SIDECAR_TMP_DL=""
                     _SUBSHELL_SIDECAR_TMP_GPG=""
@@ -2816,27 +2830,31 @@ get_cached_or_cloud_sidecar() {
                        { [[ "$base_sidecar" != *.json ]] || grep -q '^[[:space:]]*{' "$tmp_dl" 2>/dev/null; }; then
                         chmod 600 "$tmp_dl" 2>/dev/null || true
                         if mv -f "$tmp_dl" "$cached_file" 2>/dev/null; then
+                            _untrack_sc_tmp "$tmp_dl"
+                            unset -f _untrack_sc_tmp 2>/dev/null
                             if [ "$_set_sc_subshell_trap" = true ]; then
                                 trap - EXIT
                                 _SUBSHELL_SIDECAR_TMP_DL=""
                                 _SUBSHELL_SIDECAR_TMP_GPG=""
                             fi
-                            _emit_sidecar_path "$cached_file"
+                            if [ -n "$out_var" ]; then printf -v "$out_var" '%s' "$cached_file"; else echo "$cached_file"; fi
                             return 0
                         fi
                     fi
                 fi
                 rm -f "$tmp_dl" 2>/dev/null
+                _untrack_sc_tmp "$tmp_dl"
                 [ "$_set_sc_subshell_trap" = true ] && _SUBSHELL_SIDECAR_TMP_DL=""
             fi
         done
+        unset -f _untrack_sc_tmp 2>/dev/null
         if [ "$_set_sc_subshell_trap" = true ]; then
             trap - EXIT
             _SUBSHELL_SIDECAR_TMP_DL=""
             _SUBSHELL_SIDECAR_TMP_GPG=""
         fi
         if [ "$has_valid_pending_cache" = true ] && [ -s "$cached_file" ]; then
-            _emit_sidecar_path "$cached_file"
+            if [ -n "$out_var" ]; then printf -v "$out_var" '%s' "$cached_file"; else echo "$cached_file"; fi
             return 0
         fi
     fi
@@ -2879,6 +2897,7 @@ sync_cloud_sidecar_cache() {
     fi
 
     local -A _selected_cloud_sc=()
+    local -A _alt_cloud_sc=()
     local -a _ordered_bases=()
     local sc base_sc
     for sc in "${cloud_sidecars[@]}"; do
@@ -2888,9 +2907,13 @@ sync_cloud_sidecar_cache() {
             _selected_cloud_sc["$base_sc"]="$sc"
             _ordered_bases+=("$base_sc")
         elif [ "$_prefer_gpg" = true ] && [[ "$sc" == *.gpg ]]; then
+            _alt_cloud_sc["$base_sc"]="${_selected_cloud_sc[$base_sc]}"
             _selected_cloud_sc["$base_sc"]="$sc"
         elif [ "$_prefer_gpg" = false ] && [[ "$sc" != *.gpg ]]; then
+            _alt_cloud_sc["$base_sc"]="${_selected_cloud_sc[$base_sc]}"
             _selected_cloud_sc["$base_sc"]="$sc"
+        else
+            _alt_cloud_sc["$base_sc"]="$sc"
         fi
     done
 
@@ -2933,10 +2956,12 @@ sync_cloud_sidecar_cache() {
             if ! _rclone_sync_err=$(printf '%s\n' "${missing_sidecars[@]}" | rclone copy --ignore-times --files-from-raw - "${RCLONE_QUERY_OPTS[@]}" "${BACKUP_DIR}" "${_sync_stage_dir}" 2>&1); then
                 log_message "WARNING: Failed to sync ${#missing_sidecars[@]} cloud sidecar(s) to cache: ${_rclone_sync_err}"
             fi
+            local -a _fallback_sidecars=()
             for sc in "${missing_sidecars[@]}"; do
                 base_sc="${sc%.gpg}"
                 local _staged_src="${_sync_stage_dir}/${sc}"
                 local _staged_plain="${_sync_stage_dir}/${base_sc}"
+                local _synced_ok=false
                 if [[ "$sc" == *.gpg ]]; then
                     if [ -s "$_staged_src" ]; then
                         if ! decrypt_sidecar_file "$_staged_src" "$_staged_plain"; then
@@ -2953,10 +2978,45 @@ sync_cloud_sidecar_cache() {
                         rm -f "$_staged_plain" 2>/dev/null || true
                     else
                         chmod 600 "$_staged_plain" 2>/dev/null || true
-                        mv -f "$_staged_plain" "${SIDECAR_CACHE_DIR}/${base_sc}" 2>/dev/null || true
+                        if mv -f "$_staged_plain" "${SIDECAR_CACHE_DIR}/${base_sc}" 2>/dev/null; then
+                            _synced_ok=true
+                        fi
                     fi
                 fi
+                if [ "$_synced_ok" = false ] && [ -n "${_alt_cloud_sc[$base_sc]:-}" ]; then
+                    _fallback_sidecars+=("${_alt_cloud_sc[$base_sc]}")
+                fi
             done
+            if [ ${#_fallback_sidecars[@]} -gt 0 ]; then
+                local _rclone_fb_err=""
+                if ! _rclone_fb_err=$(printf '%s\n' "${_fallback_sidecars[@]}" | rclone copy --ignore-times --files-from-raw - "${RCLONE_QUERY_OPTS[@]}" "${BACKUP_DIR}" "${_sync_stage_dir}" 2>&1); then
+                    log_message "WARNING: Failed to sync ${#_fallback_sidecars[@]} fallback cloud sidecar(s) to cache: ${_rclone_fb_err}"
+                fi
+                for sc in "${_fallback_sidecars[@]}"; do
+                    base_sc="${sc%.gpg}"
+                    local _staged_src="${_sync_stage_dir}/${sc}"
+                    local _staged_plain="${_sync_stage_dir}/${base_sc}"
+                    if [[ "$sc" == *.gpg ]]; then
+                        if [ -s "$_staged_src" ]; then
+                            if ! decrypt_sidecar_file "$_staged_src" "$_staged_plain"; then
+                                log_message "WARNING: Failed to decrypt fallback cached cloud sidecar '${sc}'."
+                                rm -f "$_staged_plain" 2>/dev/null || true
+                            fi
+                        fi
+                        rm -f "$_staged_src" 2>/dev/null || true
+                    fi
+                    if [ -s "$_staged_plain" ]; then
+                        if { [ "$sidecar_type" = "index" ] && ! gzip -t "$_staged_plain" 2>/dev/null; } || \
+                           { [ "$sidecar_type" = "manifest" ] && ! grep -q '^[[:space:]]*{' "$_staged_plain" 2>/dev/null; }; then
+                            log_message "WARNING: Discarding corrupted fallback cached cloud sidecar '${base_sc}'."
+                            rm -f "$_staged_plain" 2>/dev/null || true
+                        else
+                            chmod 600 "$_staged_plain" 2>/dev/null || true
+                            mv -f "$_staged_plain" "${SIDECAR_CACHE_DIR}/${base_sc}" 2>/dev/null || true
+                        fi
+                    fi
+                done
+            fi
             rm -rf "$_sync_stage_dir" 2>/dev/null || true
             if [ "$_set_sync_subshell_trap" = true ]; then
                 trap - EXIT
@@ -3366,7 +3426,14 @@ _scan_dir_for_archives() {
         -name "*.tar.zst.gpg" -o \
         -name "*.tar.gz.gpg" -o \
         -name "*.tar.xz.gpg" \
-    \) -printf "%f\n" 2>/dev/null | grep -E "$regex" | sort -V -r
+    \) -printf "%f\n" 2>/dev/null | grep -E "$regex" | awk '{
+        ts = $0
+        if (match($0, /_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}([-_][0-9]+)?\.tar\.(zst|gz|xz)\.gpg$/)) {
+            ts = substr($0, RSTART + 1, RLENGTH - 1)
+            sub(/\.tar\.(zst|gz|xz)\.gpg$/, "", ts)
+        }
+        print ts "\t" $0
+    }' | sort -t $'\t' -k1,1 -V -r -k2,2 -V -r | cut -f2-
 }
 
 
@@ -3421,18 +3488,22 @@ resolve_archive_target() {
 
     # Fallback: scan script directory, PWD, and mounted removable media when LOCAL_DRIVE_UUID
     # is unconfigured, unmounted, or contains no matching archives for this host.
+    # Select the candidate directory whose newest archive sorts most recent so an older
+    # archive in $PWD/$SCRIPT_DIR cannot shadow newer backups on mounted removable media.
     local -a _media_cand_dirs=()
     if [ "$local_available" = false ]; then
         mapfile -t _media_cand_dirs < <(get_local_media_candidate_dirs)
-        local _cand_dir
+        local _cand_dir _best_newest=""
         local -a _cand_archives=()
         for _cand_dir in "${_media_cand_dirs[@]}"; do
             mapfile -t _cand_archives < <(_scan_dir_for_archives "$_cand_dir" "$_host_regex")
-            if [ ${#local_backups[@]} -eq 0 ] && [ ${#_cand_archives[@]} -gt 0 ]; then
-                _rat_local_bp="$_cand_dir"
-                local_backups=("${_cand_archives[@]}")
-                local_available=true
-                break
+            if [ ${#_cand_archives[@]} -gt 0 ]; then
+                if [ -z "$_best_newest" ] || [ "$(printf '%s\n%s\n' "${_cand_archives[0]}" "$_best_newest" | sort -V -r | head -n 1)" = "${_cand_archives[0]}" ] && [ "${_cand_archives[0]}" != "$_best_newest" ]; then
+                    _best_newest="${_cand_archives[0]}"
+                    _rat_local_bp="$_cand_dir"
+                    local_backups=("${_cand_archives[@]}")
+                    local_available=true
+                fi
             fi
         done
     fi
@@ -3451,16 +3522,25 @@ resolve_archive_target() {
         local -a _cross_dirs=()
         [ -n "$_cfg_local_bp" ] && [ -d "$_cfg_local_bp" ] && _cross_dirs+=("$_cfg_local_bp")
         _cross_dirs+=("${_media_cand_dirs[@]}")
-        local _cand_dir
+        local _cand_dir _best_cross_newest="" _best_cross_ts=""
         local -a _cand_archives=()
         for _cand_dir in "${_cross_dirs[@]}"; do
             mapfile -t _cand_archives < <(_scan_dir_for_archives "$_cand_dir" "$_any_regex")
             if [ ${#_cand_archives[@]} -gt 0 ]; then
-                _rat_local_bp="$_cand_dir"
-                local_backups=("${_cand_archives[@]}")
-                local_available=true
-                local_cross_host=true
-                break
+                local _cand_ts="${_cand_archives[0]}"
+                if [[ "${_cand_archives[0]}" =~ _([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}([-_][0-9]+)?)\.tar\.(zst|gz|xz)\.gpg$ ]]; then
+                    _cand_ts="${BASH_REMATCH[1]}"
+                fi
+                if [ -z "$_best_cross_newest" ] || \
+                   { [ "$_cand_ts" != "$_best_cross_ts" ] && [ "$(printf '%s\n%s\n' "$_cand_ts" "$_best_cross_ts" | sort -V -r | head -n 1)" = "$_cand_ts" ]; } || \
+                   { [ "$_cand_ts" = "$_best_cross_ts" ] && [ "${_cand_archives[0]}" != "$_best_cross_newest" ] && [ "$(printf '%s\n%s\n' "${_cand_archives[0]}" "$_best_cross_newest" | sort -V -r | head -n 1)" = "${_cand_archives[0]}" ]; }; then
+                    _best_cross_newest="${_cand_archives[0]}"
+                    _best_cross_ts="$_cand_ts"
+                    _rat_local_bp="$_cand_dir"
+                    local_backups=("${_cand_archives[@]}")
+                    local_available=true
+                    local_cross_host=true
+                fi
             fi
         done
     fi
@@ -3892,8 +3972,12 @@ get_encryption_password() {
 
     # 3. Check Secret Service / GNOME Keyring via secret-tool if installed
     if command -v secret-tool &>/dev/null; then
-        local _sec_val
-        _sec_val=$(secret-tool lookup service backup_script user "$CURRENT_USER" 2>/dev/null || true)
+        local _sec_val=""
+        if command -v timeout &>/dev/null; then
+            _sec_val=$(timeout 5s secret-tool lookup service backup_script user "$CURRENT_USER" 2>/dev/null || true)
+        else
+            _sec_val=$(secret-tool lookup service backup_script user "$CURRENT_USER" 2>/dev/null || true)
+        fi
         if [ -n "$_sec_val" ] && [ "$_sec_val" != "EnterPasswordHere" ]; then
             ENCRYPTION_PASSWORD="$_sec_val"
             return 0
@@ -4545,6 +4629,7 @@ export_rclone_config() {
     local remote_name=""
     if [[ "$BACKUP_DIR" == *:* ]]; then
         remote_name="${BACKUP_DIR%%:*}"
+        remote_name="${remote_name%%,*}"
     fi
 
     if [ "$opt_print" = true ]; then
@@ -4946,9 +5031,12 @@ get_active_app_pids() {
     local pids=()
     local rc=0
 
+    local effective_uid
+    effective_uid="$(id -u)"
+
     # Try pgrep filtering out zombie state (matching active states D, R, S, I, T, t)
     local pgrep_out=""
-    pgrep_out=$(pgrep -u "$CURRENT_USER" -r D,R,S,I,T,t -x -- "$escaped_comm_app" 2>/dev/null)
+    pgrep_out=$(pgrep -u "$effective_uid" -r D,R,S,I,T,t -x -- "$escaped_comm_app" 2>/dev/null)
     rc=$?
     if [ "$rc" -le 1 ] && [ -n "$pgrep_out" ]; then
         mapfile -t pids <<< "$pgrep_out"
@@ -4957,8 +5045,8 @@ get_active_app_pids() {
     # If pgrep exited with code >1 (e.g. older procps lacking -r support), inspect /proc status
     if [ "$rc" -gt 1 ]; then
         pids=()
-        local raw_pids=()
-        mapfile -t raw_pids < <(pgrep -u "$CURRENT_USER" -x -- "$escaped_comm_app" 2>/dev/null)
+        local raw_pids=() pid
+        mapfile -t raw_pids < <(pgrep -u "$effective_uid" -x -- "$escaped_comm_app" 2>/dev/null)
         for pid in "${raw_pids[@]}"; do
             [ -z "$pid" ] && continue
             if [ -r "/proc/$pid/status" ]; then
@@ -5002,6 +5090,7 @@ checkpoint_running_app_databases() {
     fi
 
     local -a candidate_dirs=()
+    local app c_dir wal_file
     for app in "${detected_apps[@]}"; do
         local base_app="${app##*/}"
         case "$base_app" in
@@ -5140,6 +5229,7 @@ handle_running_applications() {
 
     # Find running processes matching target applications for current user (excluding defunct zombies)
     local running_detected=()
+    local app p env_var a line ap ca pid rem
     for app in "${target_apps[@]}"; do
         [ -z "$app" ] && continue
         if get_active_app_pids "$app" &>/dev/null; then
@@ -5515,12 +5605,19 @@ relaunch_closed_applications() {
     [ -n "$SAVED_APP_XDG_RUNTIME_DIR" ] && export XDG_RUNTIME_DIR="$SAVED_APP_XDG_RUNTIME_DIR"
 
     # Ensure D-Bus and display environment are populated for desktop application launching
-    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "/run/user/$(id -u)/bus" ]; then
-        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+    local _runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    local _w_cand _x_candidate app done_app d_id d_dir
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "${_runtime_dir}/bus" ]; then
+        DBUS_SESSION_BUS_ADDRESS="unix:path=${_runtime_dir}/bus"
         export DBUS_SESSION_BUS_ADDRESS
     fi
-    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -S "/run/user/$(id -u)/wayland-0" ]; then
-        export WAYLAND_DISPLAY="wayland-0"
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -d "$_runtime_dir" ]; then
+        for _w_cand in "${_runtime_dir}/wayland-"*; do
+            if [ -S "$_w_cand" ]; then
+                export WAYLAND_DISPLAY="${_w_cand##*/}"
+                break
+            fi
+        done
     fi
     if [ -z "${DISPLAY:-}" ]; then
         for _x_candidate in /tmp/.X11-unix/X[0-9]*; do
@@ -5882,7 +5979,7 @@ apply_system_state() {
         local _dest_dir="${3:-/}"
         local _abs_allow_re="${4:-$_allow_re}"
         local _listing=""
-        _listing=$(LC_ALL=C tar --numeric-owner -tvzf "$_tb" 2>/dev/null) || return 1
+        _listing=$(LC_ALL=C tar --force-local --numeric-owner -tvzf "$_tb" 2>/dev/null) || return 1
         [ -z "$_listing" ] && return 1
         local _line _ftype _fpath
         local -A _symlink_paths=()
@@ -6077,6 +6174,20 @@ apply_system_state() {
         return 1
     fi
 
+    if [ "$cli_yes" != true ] && [ ! -t 0 ]; then
+        echo "ERROR: Non-interactive system state restore requires --yes (-y) to confirm applying manifests." >&2
+        log_message "ERROR: Aborted non-interactive apply_system_state('${state_dir}') without --yes."
+        return 1
+    fi
+
+    local _abs_state_dir=""
+    if command -v realpath &>/dev/null; then
+        _abs_state_dir=$(realpath -- "$state_dir" 2>/dev/null || echo "")
+    elif command -v readlink &>/dev/null; then
+        _abs_state_dir=$(readlink -f -- "$state_dir" 2>/dev/null || echo "")
+    fi
+    [ -n "$_abs_state_dir" ] && [ -d "$_abs_state_dir" ] && state_dir="$_abs_state_dir"
+
     local _has_top_level_manifests=false
     local _probe_mf
     for _probe_mf in \
@@ -6106,7 +6217,7 @@ apply_system_state() {
                 echo "${state_dir}/${fname}"
                 return 0
             fi
-            if [ "$_has_top_level_manifests" = false ] && { [ "$clean_manifests" = false ] || [ "${state_dir%/}" != "${SOURCE_DIR%/}" ]; } && [ -f "${state_dir}/.system_state/${fname}" ]; then
+            if [ "$_has_top_level_manifests" = false ] && { [ "$clean_manifests" = false ] || [ ! "$state_dir" -ef "$SOURCE_DIR" ]; } && [ -f "${state_dir}/.system_state/${fname}" ]; then
                 echo "${state_dir}/.system_state/${fname}"
                 return 0
             fi
@@ -6253,7 +6364,7 @@ apply_system_state() {
                     local apt_dest_dir="/"
                     local apt_abs_allow_re='^(\./)?(etc/apt|etc/keyrings|usr/share/keyrings|usr/local/share/keyrings|var/lib/extrepo/keys)(/|$)'
                     local apt_allow_re="$apt_abs_allow_re"
-                    if ! tar -tzf "${apt_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr|var)/'; then
+                    if ! tar --force-local -tzf "${apt_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr|var)/'; then
                         apt_dest_dir="/etc/apt/"
                         apt_allow_re='^(\./)?(sources\.list|sources\.list\.d|trusted\.gpg|trusted\.gpg\.d|keyrings)(/|$)'
                     fi
@@ -6261,10 +6372,10 @@ apply_system_state() {
                     if ! _validate_repo_tarball "${apt_repos_f}" "${apt_allow_re}" "${apt_dest_dir}" "${apt_abs_allow_re}"; then
                         echo "ERROR: Refusing to extract '${apt_repos_f}': archive failed security path/type validation (see log)." >&2
                     elif [ "$(id -u)" -eq 0 ]; then
-                        (umask 022 && tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}") >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
+                        (umask 022 && tar --force-local --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}") >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
                     else
                         # shellcheck disable=SC2024
-                        (umask 022 && sudo -n tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}") >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
+                        (umask 022 && sudo -n tar --force-local --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${apt_repos_f}" -C "${apt_dest_dir}") >> "$LOG_FILE" 2>&1 && repos_untar_ok=true
                     fi
                     if [ "$repos_untar_ok" = true ]; then
                         log_message "APT repositories and signing keyrings restored successfully (destination: ${apt_dest_dir})."
@@ -6279,7 +6390,7 @@ apply_system_state() {
                     local p_repos
                     p_repos=$(get_preserved_manifest_path "$apt_repos_f")
                     echo "Tip: You can manually restore them later (preserved in ${p_repos}) with:"
-                    if tar -tzf "${apt_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr|var)/'; then
+                    if tar --force-local -tzf "${apt_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr|var)/'; then
                         echo "  sudo tar -xzpf \"${p_repos}\" -C /"
                     else
                         echo "  sudo tar -xzpf \"${p_repos}\" -C /etc/apt/"
@@ -6729,7 +6840,7 @@ apply_system_state() {
                     local dnf_dest_dir="/"
                     local dnf_abs_allow_re='^(\./)?(etc/yum\.repos\.d|etc/pki/rpm-gpg|etc/keyrings|usr/share/distribution-gpg-keys)(/|$)'
                     local dnf_allow_re="$dnf_abs_allow_re"
-                    if ! tar -tzf "${dnf_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr)/'; then
+                    if ! tar --force-local -tzf "${dnf_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr)/'; then
                         dnf_dest_dir="/etc/"
                         dnf_allow_re='^(\./)?(yum\.repos\.d|pki/rpm-gpg)(/|$)'
                     fi
@@ -6738,12 +6849,12 @@ apply_system_state() {
                         echo "ERROR: Refusing to extract '${dnf_repos_f}': archive failed security path/type validation (see log)." >&2
                     elif [ "$(id -u)" -eq 0 ]; then
                         (umask 022 && mkdir -p /etc/yum.repos.d /etc/pki/rpm-gpg) 2>/dev/null || true
-                        (umask 022 && tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}") >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
+                        (umask 022 && tar --force-local --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}") >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
                     else
                         # shellcheck disable=SC2024
                         (umask 022 && sudo -n mkdir -p /etc/yum.repos.d /etc/pki/rpm-gpg) 2>/dev/null || true
                         # shellcheck disable=SC2024
-                        (umask 022 && sudo -n tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}") >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
+                        (umask 022 && sudo -n tar --force-local --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "${dnf_repos_f}" -C "${dnf_dest_dir}") >> "$LOG_FILE" 2>&1 && dnf_untar_ok=true
                     fi
                     if [ "$dnf_untar_ok" = true ]; then
                         log_message "DNF repositories and RPM GPG keys restored successfully (destination: ${dnf_dest_dir})."
@@ -6758,7 +6869,7 @@ apply_system_state() {
                     local p_dnf_repos
                     p_dnf_repos=$(get_preserved_manifest_path "$dnf_repos_f")
                     echo "Tip: You can manually restore them later (preserved in ${p_dnf_repos}) with:"
-                    if tar -tzf "${dnf_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr)/'; then
+                    if tar --force-local -tzf "${dnf_repos_f}" 2>/dev/null | grep -q -E '^(\./)?(etc|usr)/'; then
                         echo "  sudo tar -xzpf \"${p_dnf_repos}\" -C /"
                     else
                         echo "  sudo tar -xzpf \"${p_dnf_repos}\" -C /etc/"
@@ -7587,14 +7698,32 @@ run_restore_system() {
                 local _expanded_arg="$1"
                 [[ "$_expanded_arg" =~ ^~(/.*)?$ ]] && _expanded_arg="${HOME}${_expanded_arg#\~}"
                 if [ -d "$_expanded_arg" ]; then
+                    if [ -n "$cli_dir" ] || [ -n "$cli_archive" ]; then
+                        echo "ERROR: Unexpected or conflicting positional argument: $1" >&2
+                        return 1
+                    fi
                     cli_dir="$_expanded_arg"
-                elif [ -z "$cli_archive" ]; then
+                elif [ -z "$cli_archive" ] && [ -z "$cli_dir" ]; then
                     cli_archive="$1"
+                else
+                    echo "ERROR: Unexpected extra positional argument: $1" >&2
+                    return 1
                 fi
                 shift
                 ;;
         esac
     done
+
+    if [ -n "$cli_dir" ] && { [ -n "$cli_archive" ] || [ -n "$cli_source" ]; }; then
+        echo "ERROR: Cannot combine --dir with --archive or --source." >&2
+        return 1
+    fi
+
+    if [ "$cli_yes" != true ] && [ ! -t 0 ]; then
+        echo "ERROR: Non-interactive restore-system requires --yes (-y) to confirm applying system manifests." >&2
+        log_message "ERROR: Aborted non-interactive restore-system without --yes."
+        return 1
+    fi
 
     # Check for existing local system state directory with non-empty manifests
     local default_state_dir="${SOURCE_DIR}/.system_state"
@@ -7690,54 +7819,39 @@ run_restore_system() {
     CURRENT_SYSTEM_STATE_TMP_DIR="$staging_tmp"
     chmod 700 "$staging_tmp"
 
-    local manifest_patterns=(
-        "${APT_REPOS_FILE}" "${APT_PACKAGES_FILE}" "${DPKG_ARCHITECTURES_FILE}" "${DEBCONF_SELECTIONS_FILE}"
-        "${DNF_REPOS_FILE}" "${DNF_PACKAGES_FILE}"
-        "${DCONF_SETTINGS_FILE}"
-        "${FLATPAK_REMOTES_FILE}" "${FLATPAK_PACKAGES_FILE}"
-        "${PIPX_SPEC_FILE}"
-        "${SYSTEMD_USER_UNITS_FILE}"
-        "${CRONTAB_BACKUP_FILE}"
-        "apt_repos.txt" "apt_packages_manual.txt" "apt_packages.txt"
-        "dpkg_architectures.txt" "debconf_selections.txt"
-        "dnf_repos.txt" "dnf_packages_manual.txt" "dnf_packages.txt"
-        "dconf_settings.dconf"
-        "flatpak_remotes.txt" "flatpak_packages.txt"
-        "pipx-spec.json"
-        "systemd_user_units.txt"
-        "crontab_backup.txt"
-        "./${APT_REPOS_FILE}" "./${APT_PACKAGES_FILE}" "./${DPKG_ARCHITECTURES_FILE}" "./${DEBCONF_SELECTIONS_FILE}"
-        "./${DNF_REPOS_FILE}" "./${DNF_PACKAGES_FILE}"
-        "./${DCONF_SETTINGS_FILE}"
-        "./${FLATPAK_REMOTES_FILE}" "./${FLATPAK_PACKAGES_FILE}"
-        "./${PIPX_SPEC_FILE}"
-        "./${SYSTEMD_USER_UNITS_FILE}"
-        "./${CRONTAB_BACKUP_FILE}"
-        "./apt_repos.txt" "./apt_packages_manual.txt" "./apt_packages.txt"
-        "./dpkg_architectures.txt" "./debconf_selections.txt"
-        "./dnf_repos.txt" "./dnf_packages_manual.txt" "./dnf_packages.txt"
-        "./dconf_settings.dconf"
-        "./flatpak_remotes.txt" "./flatpak_packages.txt"
-        "./pipx-spec.json"
-        "./systemd_user_units.txt"
-        "./crontab_backup.txt"
-        "*${APT_REPOS_FILE}" "*${APT_PACKAGES_FILE}" "*${DPKG_ARCHITECTURES_FILE}" "*${DEBCONF_SELECTIONS_FILE}"
-        "*${DNF_REPOS_FILE}" "*${DNF_PACKAGES_FILE}"
-        "*${DCONF_SETTINGS_FILE}"
-        "*${FLATPAK_REMOTES_FILE}" "*${FLATPAK_PACKAGES_FILE}"
-        "*${PIPX_SPEC_FILE}"
-        "*${SYSTEMD_USER_UNITS_FILE}"
-        "*${CRONTAB_BACKUP_FILE}"
-        "*apt_repos.txt" "*apt_packages_manual.txt" "*apt_packages.txt"
-        "*dpkg_architectures.txt" "*debconf_selections.txt"
-        "*dnf_repos.txt" "*dnf_packages_manual.txt" "*dnf_packages.txt"
-        "*dconf_settings.dconf"
-        "*flatpak_remotes.txt" "*flatpak_packages.txt"
-        "*pipx-spec.json"
-        "*systemd_user_units.txt"
-        "*crontab_backup.txt"
-        "*.system_state/*"
-    )
+    local -a manifest_patterns=()
+    local -A _seen_mf_pat=()
+    local _mf_cand
+    for _mf_cand in \
+        "${APT_REPOS_FILE}" "${APT_PACKAGES_FILE}" "${DPKG_ARCHITECTURES_FILE}" "${DEBCONF_SELECTIONS_FILE}" \
+        "${DNF_REPOS_FILE}" "${DNF_PACKAGES_FILE}" \
+        "${DCONF_SETTINGS_FILE}" \
+        "${FLATPAK_REMOTES_FILE}" "${FLATPAK_PACKAGES_FILE}" \
+        "${PIPX_SPEC_FILE}" \
+        "${SYSTEMD_USER_UNITS_FILE}" \
+        "${CRONTAB_BACKUP_FILE}" \
+        "apt_repos.txt" "apt_packages_manual.txt" "apt_packages.txt" \
+        "dpkg_architectures.txt" "debconf_selections.txt" \
+        "dnf_repos.txt" "dnf_packages_manual.txt" "dnf_packages.txt" \
+        "dconf_settings.dconf" \
+        "flatpak_remotes.txt" "flatpak_packages.txt" \
+        "pipx-spec.json" \
+        "systemd_user_units.txt" \
+        "crontab_backup.txt"; do
+        [ -z "$_mf_cand" ] && continue
+        _mf_cand="${_mf_cand#./}"
+        _mf_cand="${_mf_cand#/}"
+        [ -z "$_mf_cand" ] && continue
+        [ -n "${_seen_mf_pat[$_mf_cand]+x}" ] && continue
+        _seen_mf_pat["$_mf_cand"]=1
+        manifest_patterns+=(
+            "${_mf_cand}"
+            "./${_mf_cand}"
+            ".system_state/${_mf_cand}"
+            "./.system_state/${_mf_cand}"
+        )
+    done
+    manifest_patterns+=(".system_state/*" "./.system_state/*")
 
     echo "Extracting system configuration manifests from ${backup_choice} (${restore_source})..."
     log_message "Extracting system configuration manifests from ${backup_choice} into ${staging_tmp}"
@@ -7829,11 +7943,11 @@ run_restore_system() {
     local _index_parsed_ok=false
     if [ -n "$companion_index_file" ] && [ -s "$companion_index_file" ]; then
         local _mf_re_parts=(
-            "apt_repos_keys\\.tar\\.gz" "apt_repos.*\\.txt" "apt_packages.*\\.txt"
-            "dpkg_.*architectures\\.txt" "debconf_selections\\.txt"
-            "dnf_repos_keys\\.tar\\.gz" "dnf_repos.*\\.txt" "dnf_packages.*\\.txt"
-            "dconf_settings\\.(ini|dconf)" "flatpak_.*\\.txt" "pipx-spec\\.json"
-            "systemd_user.*_units\\.txt" "crontab_backup\\.txt"
+            "apt_repos_keys\\.tar\\.gz" "apt_repos[^/]*\\.txt" "apt_packages[^/]*\\.txt"
+            "dpkg_[^/]*architectures\\.txt" "debconf_selections\\.txt"
+            "dnf_repos_keys\\.tar\\.gz" "dnf_repos[^/]*\\.txt" "dnf_packages[^/]*\\.txt"
+            "dconf_settings\\.(ini|dconf)" "flatpak_[^/]*\\.txt" "pipx-spec\\.json"
+            "systemd_user[^/]*_units\\.txt" "crontab_backup\\.txt"
         )
         local _custom_mf _esc_mf
         for _custom_mf in \
@@ -7853,7 +7967,7 @@ run_restore_system() {
         local _all_idx_paths
         if gzip -t "$companion_index_file" 2>/dev/null && \
            _all_idx_paths=$(gzip -dc "$companion_index_file" 2>/dev/null \
-            | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([^[:space:]]+[[:space:]]+){5}//') && [ -n "$_all_idx_paths" ]; then
+            | sed -E -e '/^l/s/ -> .*$//' -e '/^h/s/ link to .*$//' -e 's/^([^[:space:]]+[[:space:]]+){4}[^[:space:]]+[[:space:]]//') && [ -n "$_all_idx_paths" ]; then
             _index_parsed_ok=true
             mapfile -t exact_manifest_files < <(printf '%s\n' "$_all_idx_paths" \
                 | grep -E "^(\./)?(${_joined_mf_re})\$" \
@@ -7883,9 +7997,9 @@ run_restore_system() {
 
     local tar_extract_opts=()
     if [ ${#exact_manifest_files[@]} -gt 0 ]; then
-        tar_extract_opts=(--occurrence=1 "${tar_compress_opts[@]}" -xpf - -C "$staging_tmp" "${exact_manifest_files[@]}")
+        tar_extract_opts=(--occurrence=1 --no-unquote "${tar_compress_opts[@]}" -xpf - -C "$staging_tmp" -- "${exact_manifest_files[@]}")
     else
-        tar_extract_opts=(--wildcards --ignore-failed-read "${tar_compress_opts[@]}" -xpf - -C "$staging_tmp" "${manifest_patterns[@]}")
+        tar_extract_opts=(--wildcards --no-wildcards-match-slash --ignore-failed-read "${tar_compress_opts[@]}" -xpf - -C "$staging_tmp" -- "${manifest_patterns[@]}")
     fi
 
     local gpg_err_file="${staging_tmp}/gpg.err"
@@ -7959,9 +8073,23 @@ run_restore_system() {
         return 1
     fi
 
+    local fatal_tar_err=false
+    if [ "$tar_exit_code" -gt 1 ]; then
+        # When extracting wildcard candidate patterns without a companion index, GNU tar exits with code 2
+        # because non-applicable patterns (e.g. DNF manifests on an APT system or legacy filenames) are absent.
+        fatal_tar_err=true
+        if [ "$tar_exit_code" -eq 2 ] && [ ${#exact_manifest_files[@]} -eq 0 ] && [ -n "$tar_err_msg" ]; then
+            local real_tar_errs=""
+            real_tar_errs=$(printf '%s\n' "$tar_err_msg" | grep -v -E '(: Not found in archive|Exiting with failure status due to previous errors)' || true)
+            if [ -z "$real_tar_errs" ]; then
+                fatal_tar_err=false
+            fi
+        fi
+    fi
+
     if [ "$gpg_exit_code" -ne 0 ]; then
-        if [ "$_allow_early_sigpipe" = true ] && { [ "$gpg_exit_code" -eq 141 ] || [[ "$gpg_err_msg" == *[Bb]roken\ pipe* ]]; }; then
-            : # tar exited 0 early via --occurrence=1 causing expected SIGPIPE/EPIPE in gpg
+        if { [ "$_allow_early_sigpipe" = true ] || [ "$fatal_tar_err" = true ]; } && { [ "$gpg_exit_code" -eq 141 ] || [[ "$gpg_err_msg" == *[Bb]roken\ pipe* ]]; }; then
+            : # tar exited early (--occurrence=1) or aborted mid-stream causing expected SIGPIPE/EPIPE in gpg
         else
             local ERROR_MSG="GPG decryption failed (exit code ${gpg_exit_code}). Incorrect password or corrupted archive header?"
             log_message "$ERROR_MSG: ${gpg_err_msg}"
@@ -7972,26 +8100,14 @@ run_restore_system() {
             return 1
         fi
     fi
-    if [ "$tar_exit_code" -gt 1 ]; then
-        # When extracting wildcard candidate patterns without a companion index, GNU tar exits with code 2
-        # because non-applicable patterns (e.g. DNF manifests on an APT system or legacy filenames) are absent.
-        local fatal_tar_err=true
-        if [ "$tar_exit_code" -eq 2 ] && [ ${#exact_manifest_files[@]} -eq 0 ] && [ -n "$tar_err_msg" ]; then
-            local real_tar_errs=""
-            real_tar_errs=$(printf '%s\n' "$tar_err_msg" | grep -v -E '(: Not found in archive|Exiting with failure status due to previous errors)' || true)
-            if [ -z "$real_tar_errs" ]; then
-                fatal_tar_err=false
-            fi
-        fi
-        if [ "$fatal_tar_err" = true ]; then
-            local ERROR_MSG="Failed to extract system state manifests (tar exit code ${tar_exit_code})."
-            [ -n "$tar_err_msg" ] && ERROR_MSG="${ERROR_MSG} Details: ${tar_err_msg}"
-            log_message "$ERROR_MSG"
-            echo "ERROR: ${ERROR_MSG}" >&2
-            rm -rf "$staging_tmp" 2>/dev/null
-            CURRENT_SYSTEM_STATE_TMP_DIR=""
-            return 1
-        fi
+    if [ "$fatal_tar_err" = true ]; then
+        local ERROR_MSG="Failed to extract system state manifests (tar exit code ${tar_exit_code})."
+        [ -n "$tar_err_msg" ] && ERROR_MSG="${ERROR_MSG} Details: ${tar_err_msg}"
+        log_message "$ERROR_MSG"
+        echo "ERROR: ${ERROR_MSG}" >&2
+        rm -rf "$staging_tmp" 2>/dev/null
+        CURRENT_SYSTEM_STATE_TMP_DIR=""
+        return 1
     fi
 
     apply_system_state "$staging_tmp" "${filter_opts[@]}"
@@ -8809,7 +8925,7 @@ pin_archive() {
     local on_local=false
     local on_preserved=false
     local on_cloud=false
-    local preserved_archive_path=""
+    local -a preserved_archive_paths=()
 
     local -a candidate_targets=("$clean_target")
     if [[ "$clean_target" != *.tar.*.gpg ]]; then
@@ -8817,10 +8933,21 @@ pin_archive() {
     fi
 
     local _pin_cloud_listing=""
+    local cloud_query_failed=0
     if [[ "$source_scope" == "all" || "$source_scope" == "both" || "$source_scope" == "cloud" || "$source_scope" == "auto" ]]; then
         if [ -n "$BACKUP_DIR" ] && command -v rclone &>/dev/null; then
-            _pin_cloud_listing=$(get_cloud_lsf 2>/dev/null || echo "")
+            if ! _pin_cloud_listing=$(get_cloud_lsf 2>&1); then
+                cloud_query_failed=1
+                echo "WARNING: Failed to query cloud storage (${BACKUP_DIR}): ${_pin_cloud_listing}" >&2
+                log_message "WARNING: Failed to query cloud storage during pin: ${_pin_cloud_listing}"
+                _pin_cloud_listing=""
+            fi
         fi
+    fi
+
+    if [ "$cloud_query_failed" -ne 0 ] && [ "$source_scope" = "cloud" ]; then
+        echo "ERROR: Cannot pin archive '${clean_target}' on cloud storage because cloud query failed." >&2
+        return 1
     fi
 
     local _cand_t
@@ -8838,8 +8965,7 @@ pin_archive() {
             for _pdir in "${pres_search_dirs[@]}"; do
                 if [ -f "${_pdir}/${_cand_t}" ]; then
                     on_preserved=true
-                    preserved_archive_path="${_pdir}/${_cand_t}"
-                    break
+                    preserved_archive_paths+=("${_pdir}/${_cand_t}")
                 fi
             done
         fi
@@ -8867,13 +8993,19 @@ pin_archive() {
         local -a dry_dests=()
         if [[ "$source_scope" == "all" || "$source_scope" == "both" || "$source_scope" == "local" || "$source_scope" == "auto" ]]; then
             [ "$on_local" = true ] && dry_dests+=("Local drive (${local_backup_path})")
-            [ "$on_preserved" = true ] && [ -n "$preserved_archive_path" ] && dry_dests+=("Preserved directory ($(dirname "$preserved_archive_path"))")
+            if [ "$on_preserved" = true ] && [ ${#preserved_archive_paths[@]} -gt 0 ]; then
+                local _dp
+                for _dp in "${preserved_archive_paths[@]}"; do
+                    dry_dests+=("Preserved directory ($(dirname "$_dp"))")
+                done
+            fi
         fi
         if [[ "$source_scope" == "all" || "$source_scope" == "both" || "$source_scope" == "cloud" || "$source_scope" == "auto" ]]; then
             [ "$on_cloud" = true ] && dry_dests+=("Cloud storage (${BACKUP_DIR})")
         fi
         echo "[DRY-RUN] Would pin archive '${clean_target}' (Reason: '${reason}') on: ${dry_dests[*]}"
         log_message "[DRY-RUN] Would pin archive '${clean_target}' (Reason: '${reason}') on: ${dry_dests[*]}"
+        [ "$cloud_query_failed" -ne 0 ] && return 1
         return 0
     fi
 
@@ -8888,6 +9020,9 @@ pin_archive() {
 
     local -a pinned_destinations=()
     local pin_failed=0
+    if [ "$cloud_query_failed" -ne 0 ]; then
+        pin_failed=1
+    fi
 
     # 1. Apply to Local drive / preserved
     local _legacy_pin_name="${clean_target%%.tar.*}.pinned"
@@ -8907,22 +9042,24 @@ pin_archive() {
                 pin_failed=1
             fi
         fi
-        if [ "$on_preserved" = true ] && [ -n "$preserved_archive_path" ]; then
-            local p_dir
-            p_dir="$(dirname "$preserved_archive_path")"
-            if [ "$reason_explicit" = false ] && { [ -f "${p_dir}/${clean_target}.pinned" ] || [ -f "${p_dir}/${_legacy_pin_name}" ]; }; then
-                pinned_destinations+=("Preserved directory (${p_dir}, existing pin preserved)")
-                log_message "Preserved archive '${clean_target}' is already pinned in ${p_dir}; preserving existing pin metadata."
-            elif cp -f "$pin_tmp" "${p_dir}/${clean_target}.pinned" 2>/dev/null; then
-                if [ "$_legacy_pin_name" != "${clean_target}.pinned" ] && [ -f "${p_dir}/${_legacy_pin_name}" ]; then
-                    rm -f "${p_dir}/${_legacy_pin_name}" 2>/dev/null || true
+        if [ "$on_preserved" = true ] && [ ${#preserved_archive_paths[@]} -gt 0 ]; then
+            local _p_arc p_dir
+            for _p_arc in "${preserved_archive_paths[@]}"; do
+                p_dir="$(dirname "$_p_arc")"
+                if [ "$reason_explicit" = false ] && { [ -f "${p_dir}/${clean_target}.pinned" ] || [ -f "${p_dir}/${_legacy_pin_name}" ]; }; then
+                    pinned_destinations+=("Preserved directory (${p_dir}, existing pin preserved)")
+                    log_message "Preserved archive '${clean_target}' is already pinned in ${p_dir}; preserving existing pin metadata."
+                elif cp -f "$pin_tmp" "${p_dir}/${clean_target}.pinned" 2>/dev/null; then
+                    if [ "$_legacy_pin_name" != "${clean_target}.pinned" ] && [ -f "${p_dir}/${_legacy_pin_name}" ]; then
+                        rm -f "${p_dir}/${_legacy_pin_name}" 2>/dev/null || true
+                    fi
+                    pinned_destinations+=("Preserved directory (${p_dir})")
+                    log_message "Preserved archive pinned: ${clean_target} (${reason}) in ${p_dir}"
+                else
+                    echo "WARNING: Failed to write pin sidecar to preserved directory (${p_dir})." >&2
+                    pin_failed=1
                 fi
-                pinned_destinations+=("Preserved directory (${p_dir})")
-                log_message "Preserved archive pinned: ${clean_target} (${reason}) in ${p_dir}"
-            else
-                echo "WARNING: Failed to write pin sidecar to preserved directory (${p_dir})." >&2
-                pin_failed=1
-            fi
+            done
         fi
     fi
 
@@ -9224,10 +9361,21 @@ unpin_archive() {
     fi
 
     local _unpin_cloud_listing=""
+    local cloud_query_failed=0
     if [[ "$source_scope" == "all" || "$source_scope" == "both" || "$source_scope" == "cloud" || "$source_scope" == "auto" ]]; then
         if [ -n "$BACKUP_DIR" ] && command -v rclone &>/dev/null; then
-            _unpin_cloud_listing=$(get_cloud_lsf 2>/dev/null || echo "")
+            if ! _unpin_cloud_listing=$(get_cloud_lsf 2>&1); then
+                cloud_query_failed=1
+                echo "WARNING: Failed to query cloud storage (${BACKUP_DIR}): ${_unpin_cloud_listing}" >&2
+                log_message "WARNING: Failed to query cloud storage during unpin: ${_unpin_cloud_listing}"
+                _unpin_cloud_listing=""
+            fi
         fi
+    fi
+
+    if [ "$cloud_query_failed" -ne 0 ] && [ "$source_scope" = "cloud" ]; then
+        echo "ERROR: Cannot unpin archive '${clean_target}' on cloud storage because cloud query failed." >&2
+        return 1
     fi
 
     local -a local_pin_files=()
@@ -9272,6 +9420,10 @@ unpin_archive() {
     fi
 
     if [ "$is_pinned_local" = false ] && [ "$is_pinned_preserved" = false ] && [ "$is_pinned_cloud" = false ]; then
+        if [ "$cloud_query_failed" -ne 0 ]; then
+            echo "ERROR: Archive '${clean_target}' is not pinned locally and cloud storage could not be queried." >&2
+            return 1
+        fi
         echo "Archive '${clean_target}' is not currently pinned."
         return 0
     fi
@@ -9287,6 +9439,7 @@ unpin_archive() {
         fi
         echo "[DRY-RUN] Would remove retention hold (unpin) for '${clean_target}' on: ${dry_unpin_dests[*]}"
         log_message "[DRY-RUN] Would remove retention hold (unpin) for '${clean_target}' on: ${dry_unpin_dests[*]}"
+        [ "$cloud_query_failed" -ne 0 ] && return 1
         return 0
     fi
 
@@ -9338,7 +9491,9 @@ unpin_archive() {
     fi
 
     if [[ "$source_scope" == "all" || "$source_scope" == "both" || "$source_scope" == "cloud" || "$source_scope" == "auto" ]]; then
-        if [ "$is_pinned_cloud" = true ]; then
+        if [ "$cloud_query_failed" -ne 0 ]; then
+            unpin_failed=1
+        elif [ "$is_pinned_cloud" = true ]; then
             local cloud_any_unpinned=false
             local cloud_rm_ok=true
             local _cpf
@@ -9873,11 +10028,21 @@ upload_preserved_archive() {
         local target_index="${target_file}.files.gz"
         local target_pin="${target_file}.pinned"
         [ ! -f "$target_pin" ] && [ -f "${target_file%.tar.*}.pinned" ] && target_pin="${target_file%.tar.*}.pinned"
+        local sha256_upload_failed=false
+        local manifest_upload_failed=false
+        local index_upload_failed=false
         local pin_upload_failed=false
         local ptmp
         ptmp=$(mktemp -d "${TMPDIR:-/tmp}/pres_sidecars.XXXXXX" 2>/dev/null) || ptmp=""
         if [ -z "$ptmp" ]; then
             log_message "WARNING: Could not create temporary directory for sidecar uploads; skipping sidecars."
+            [ -f "$target_sha256" ] && sha256_upload_failed=true
+            if [ -f "$target_manifest" ] || [ -f "${target_manifest}.gpg" ]; then
+                manifest_upload_failed=true
+            fi
+            if [ -f "$target_index" ] || [ -f "${target_index}.gpg" ]; then
+                index_upload_failed=true
+            fi
             if [ -f "$target_pin" ]; then
                 pin_upload_failed=true
             fi
@@ -9902,6 +10067,7 @@ upload_preserved_archive() {
                     else
                         log_message "ERROR: Failed to GPG-encrypt backup manifest; skipping cloud upload of plaintext manifest."
                         _skip_mf=true
+                        manifest_upload_failed=true
                     fi
                 fi
                 if [ "$_skip_mf" = false ]; then
@@ -9928,6 +10094,7 @@ upload_preserved_archive() {
                     else
                         log_message "ERROR: Failed to GPG-encrypt file list index; skipping cloud upload of plaintext index."
                         _skip_idx=true
+                        index_upload_failed=true
                     fi
                 fi
                 if [ "$_skip_idx" = false ]; then
@@ -9958,9 +10125,12 @@ upload_preserved_archive() {
                 rm -f "${pres_sidecar_logs[p_idx]}" 2>/dev/null
             else
                 log_message "WARNING: Failed to upload ${pres_sidecar_descs[p_idx]} to cloud storage."
-                if [ "${pres_sidecar_descs[p_idx]}" = "archive pin marker" ]; then
-                    pin_upload_failed=true
-                fi
+                case "${pres_sidecar_descs[p_idx]}" in
+                    "SHA-256 sidecar") sha256_upload_failed=true ;;
+                    "backup manifest") manifest_upload_failed=true ;;
+                    "file list index") index_upload_failed=true ;;
+                    "archive pin marker") pin_upload_failed=true ;;
+                esac
                 [ -f "${pres_sidecar_logs[p_idx]}" ] && cat "${pres_sidecar_logs[p_idx]}" >> "$rclone_log" 2>/dev/null
                 rm -f "${pres_sidecar_logs[p_idx]}" 2>/dev/null
             fi
@@ -9997,8 +10167,28 @@ upload_preserved_archive() {
             return 1
         else
             local _t_base="${target_file%.tar.*}"
-            rm -f "${target_file}" "${target_sha256}" "${target_manifest}" "${target_manifest}.gpg" "${target_index}" "${target_index}.gpg" "${target_pin}" \
-                  "${_t_base}.sha256" "${_t_base}.manifest.json" "${_t_base}.manifest.json.gpg" "${_t_base}.files.gz" "${_t_base}.files.gz.gpg" "${_t_base}.pinned"
+            rm -f "${target_file}" "${target_pin}" "${_t_base}.pinned"
+            local -a _failed_sidecars=()
+            if [ "$sha256_upload_failed" = true ]; then
+                _failed_sidecars+=("SHA-256")
+            else
+                rm -f "${target_sha256}" "${_t_base}.sha256"
+            fi
+            if [ "$manifest_upload_failed" = true ]; then
+                _failed_sidecars+=("manifest")
+            else
+                rm -f "${target_manifest}" "${target_manifest}.gpg" "${_t_base}.manifest.json" "${_t_base}.manifest.json.gpg"
+            fi
+            if [ "$index_upload_failed" = true ]; then
+                _failed_sidecars+=("file-index")
+            else
+                rm -f "${target_index}" "${target_index}.gpg" "${_t_base}.files.gz" "${_t_base}.files.gz.gpg"
+            fi
+            if [ ${#_failed_sidecars[@]} -gt 0 ]; then
+                local _sc_warn="WARNING: Archive ${target_name} uploaded to cloud, but sidecar upload/encryption failed for: ${_failed_sidecars[*]}. Preserved failed sidecar file(s) locally."
+                log_message "$_sc_warn"
+                echo "$_sc_warn" >&2
+            fi
             run_rotation "${target_name}"
             if [ "$local_stage_ok" = true ]; then
                 run_local_rotation "${target_name}"
@@ -10168,8 +10358,9 @@ manage_preserved_archives() {
             ;;
         --retry|-r)
             echo "Retrying upload for all ${count} preserved archive(s)..."
-            local upload_err=0
-            for p in "${preserved_archives[@]}"; do
+            local upload_err=0 _ri p
+            for (( _ri=${#preserved_archives[@]}-1; _ri>=0; _ri-- )); do
+                p="${preserved_archives[$_ri]}"
                 if ! upload_preserved_archive "$p"; then
                     upload_err=1
                 fi
@@ -10181,8 +10372,9 @@ manage_preserved_archives() {
     if [ ! -t 0 ]; then
         echo "Non-interactive run: retrying upload for all ${count} preserved archive(s)..."
         log_message "Non-interactive batch retry of ${count} preserved archive(s)."
-        local upload_err=0
-        for p in "${preserved_archives[@]}"; do
+        local upload_err=0 _ri p
+        for (( _ri=${#preserved_archives[@]}-1; _ri>=0; _ri-- )); do
+            p="${preserved_archives[$_ri]}"
             if ! upload_preserved_archive "$p"; then
                 upload_err=1
             fi
@@ -10227,8 +10419,9 @@ manage_preserved_archives() {
 
         case "${action_choice:-5}" in
             1)
-                local success_count=0
-                for p in "${preserved_archives[@]}"; do
+                local success_count=0 _ri p
+                for (( _ri=${#preserved_archives[@]}-1; _ri>=0; _ri-- )); do
+                    p="${preserved_archives[$_ri]}"
                     if upload_preserved_archive "$p"; then
                         ((success_count++))
                     fi
@@ -11108,10 +11301,11 @@ mirror_script_and_cheatsheet_to_cloud() {
     fi
 
     local m_tmp="${staging_scratch}/mirror_tmp_$$"
-    mkdir -p "$m_tmp" 2>/dev/null || m_tmp="${staging_scratch}"
-    if [ "$m_tmp" != "${staging_scratch}" ]; then
-        CURRENT_GENERIC_TMP_FILES+=("$m_tmp")
+    if ! mkdir -p "$m_tmp" 2>/dev/null; then
+        log_message "WARNING: Failed to create temporary mirror directory '${m_tmp}'; skipping cloud DR bootstrap mirror."
+        return 0
     fi
+    CURRENT_GENERIC_TMP_FILES+=("$m_tmp")
 
     local temp_readme="${m_tmp}/RESTORE_README.txt"
     local has_readme=false
@@ -11471,6 +11665,10 @@ run_backup() {
                 shift
                 ;;
             --alert-email=*|-ae=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing email address for --alert-email." >&2
+                    return 1
+                fi
                 ALERT_EMAIL="${1#*=}"
                 shift
                 ;;
@@ -11522,6 +11720,10 @@ run_backup() {
                 fi
                 ;;
             --success-email=*|-se=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing email address for --success-email." >&2
+                    return 1
+                fi
                 SUCCESS_EMAIL="${1#*=}"
                 ALERT_ON_SUCCESS="true"
                 shift
@@ -11537,6 +11739,10 @@ run_backup() {
                 fi
                 ;;
             --alert-from=*|-af=*)
+                if [ -z "${1#*=}" ]; then
+                    echo "ERROR: Missing sender address for --alert-from." >&2
+                    return 1
+                fi
                 ALERT_FROM="${1#*=}"
                 shift
                 ;;
@@ -12156,24 +12362,29 @@ run_backup() {
             echo "==============================================================================="
             echo "  Found ${#preserved_archives[@]} local archive(s) preserved from previous failed upload(s):"
             for p in "${preserved_archives[@]}"; do
-                local p_bytes p_hr
+                local p_bytes p_hr p_pin_tag=""
                 p_bytes=$(stat -c %s "$p" 2>/dev/null || echo 0)
                 p_hr=$(numfmt --to=iec --suffix=B "$p_bytes" 2>/dev/null || echo "${p_bytes}B")
-                echo "    - $(basename "$p") (${p_hr})"
+                if [ -f "${p}.pinned" ] || [ -f "${p%.tar.*}.pinned" ]; then
+                    p_pin_tag=" [PINNED]"
+                fi
+                echo "    - $(basename "$p") (${p_hr})${p_pin_tag}"
             done
             echo "==============================================================================="
             echo "Choose an action for preserved archive(s):"
             echo "1) Retry uploading preserved archive(s) now"
             echo "2) Manage preserved archive(s) (select / inspect / delete)"
-            echo "3) Delete all preserved archive(s) and proceed with fresh backup"
+            echo "3) Delete all unpinned preserved archive(s) and proceed with fresh backup"
             echo "4) Keep preserved archive(s) and proceed with fresh backup"
             echo "5) Abort backup"
             local pres_choice=""
             read -r -p "Please select [1-5, default: 1]: " pres_choice
             case "${pres_choice:-1}" in
                 1)
-                    local upload_fail=0
-                    for p in "${preserved_archives[@]}"; do
+                    local upload_fail=0 _ri
+                    # Upload oldest-first so rotation after each upload prunes stale archives properly
+                    for (( _ri=${#preserved_archives[@]}-1; _ri>=0; _ri-- )); do
+                        p="${preserved_archives[$_ri]}"
                         if ! upload_preserved_archive "$p"; then
                             upload_fail=1
                         fi
@@ -12203,13 +12414,26 @@ run_backup() {
                     ;;
                 3)
                     local del_confirm=""
-                    read -r -p "Are you sure you want to permanently delete all ${#preserved_archives[@]} preserved archive(s)? (y/N): " del_confirm
+                    read -r -p "Are you sure you want to permanently delete all unpinned preserved archive(s)? (y/N): " del_confirm
                     if [[ "$del_confirm" =~ ^[Yy]$ ]]; then
+                        local _del_count=0 _pinned_skip_count=0
                         for p in "${preserved_archives[@]}"; do
+                            if [ -f "${p}.pinned" ] || [ -f "${p%.tar.*}.pinned" ]; then
+                                echo "  Skipping pinned archive: $(basename "$p")"
+                                log_message "Skipped deleting pinned preserved archive: $(basename "$p")"
+                                ((_pinned_skip_count++))
+                                continue
+                            fi
                             log_message "Deleting preserved archive: $(basename "$p")"
-                            rm -f "$p" "${p}.sha256" "${p}.manifest.json" "${p}.manifest.json.gpg" "${p}.files.gz" "${p}.files.gz.gpg" "${p}.pinned" "${p%.tar.*}.pinned"
+                            rm -f "$p" "${p}.sha256" "${p}.manifest.json" "${p}.manifest.json.gpg" "${p}.files.gz" "${p}.files.gz.gpg" "${p}.pinned" \
+                                  "${p%.tar.*}.sha256" "${p%.tar.*}.manifest.json" "${p%.tar.*}.manifest.json.gpg" "${p%.tar.*}.files.gz" "${p%.tar.*}.files.gz.gpg" "${p%.tar.*}.pinned"
+                            ((_del_count++))
                         done
-                        echo "Preserved archive(s) deleted. Proceeding with fresh backup..."
+                        if [ "$_pinned_skip_count" -gt 0 ]; then
+                            echo "Deleted ${_del_count} preserved archive(s) (skipped ${_pinned_skip_count} pinned). Proceeding with fresh backup..."
+                        else
+                            echo "Preserved archive(s) deleted. Proceeding with fresh backup..."
+                        fi
                     else
                         echo "Deletion cancelled. Keeping preserved archive(s) and proceeding..."
                     fi
@@ -12851,8 +13075,12 @@ run_backup() {
         echo "==============================================================================="
         echo "  [DRY-RUN] Backup Simulation Mode Active (No changes will be written)"
         echo "==============================================================================="
+        local _dry_cloud_prefix="${BACKUP_DIR}"
+        if [ -n "$_dry_cloud_prefix" ] && [[ "$_dry_cloud_prefix" != *: ]] && [[ "$_dry_cloud_prefix" != */ ]]; then
+            _dry_cloud_prefix="${_dry_cloud_prefix}/"
+        fi
         echo "  Source Directory : ${SOURCE_DIR}"
-        echo "  Cloud Target     : ${BACKUP_DIR}${ENCRYPTED_TARBALL_NAME}"
+        echo "  Cloud Target     : ${_dry_cloud_prefix}${ENCRYPTED_TARBALL_NAME}"
         local local_bp
         local_bp=$(get_local_backup_path 2>/dev/null || echo "")
         [ -n "$local_bp" ] && echo "  Local Drive      : ${local_bp}/${ENCRYPTED_TARBALL_NAME}"
@@ -12860,9 +13088,16 @@ run_backup() {
         echo "  Basename         : ${TARBALL_BASENAME}"
         echo
         echo "[DRY-RUN] Testing source archiving pipeline and calculating sizes..."
+        local -a dry_meta_excludes=(--exclude=./.system_state)
+        local _dry_mf
+        for _dry_mf in "$CRONTAB_BACKUP_FILE" "$PIPX_SPEC_FILE" "$FLATPAK_REMOTES_FILE" "$FLATPAK_PACKAGES_FILE" \
+                       "$SYSTEMD_USER_UNITS_FILE" "$DCONF_SETTINGS_FILE" "$APT_PACKAGES_FILE" "$APT_REPOS_FILE" \
+                       "$DEBCONF_SELECTIONS_FILE" "$DPKG_ARCHITECTURES_FILE" "$DNF_PACKAGES_FILE" "$DNF_REPOS_FILE"; do
+            [ -n "$_dry_mf" ] && dry_meta_excludes+=(--exclude="./${_dry_mf}")
+        done
         local dry_run_totals
-        dry_run_totals=$(env -u LC_ALL LC_MESSAGES=C tar "${tar_fs_opts[@]}" --totals --sparse --exclude-caches-all --acls --xattrs "${tar_tag_opts[@]}" "${tar_ignore_opts[@]}" \
-            -cpf - "${TAR_EXCLUDE_OPTS[@]}" "${tar_staging_opts[@]}" -C "${SOURCE_DIR}" . 2>&1 >/dev/null || true)
+        dry_run_totals=$(env -u LC_ALL LC_MESSAGES=C tar "${tar_fs_opts[@]}" --totals --sparse --exclude-caches-all --acls --xattrs --xattrs-include='*' "${tar_tag_opts[@]}" "${tar_ignore_opts[@]}" \
+            -cpf - "${TAR_EXCLUDE_OPTS[@]}" "${dry_meta_excludes[@]}" "${tar_staging_opts[@]}" -C "${SOURCE_DIR}" . 2>&1 >/dev/null || true)
         local dry_run_bytes
         dry_run_bytes=$(grep -E "Total bytes written:" <<< "$dry_run_totals" | tail -n 1 | sed -n 's/.*Total bytes written: *\([0-9]*\).*/\1/p')
         if [ -n "$dry_run_bytes" ] && [ "$dry_run_bytes" -gt 0 ] 2>/dev/null; then
@@ -12989,7 +13224,7 @@ run_backup() {
 
     local gpg_encrypt_args=(--batch --yes --no-tty)
     if [ "$ENCRYPTION_MODE" = "asymmetric" ]; then
-        effective_aead="none"
+        effective_aead="recipient-key-default"
         gpg_encrypt_args+=(--trust-model always)
         for r in "${GPG_RECIPIENTS[@]}"; do
             gpg_encrypt_args+=(-r "$r")
@@ -13094,14 +13329,15 @@ run_backup() {
        { [ "$GENERATE_FILE_INDEX" = true ] || [ "$GENERATE_FILE_INDEX" = "1" ]; }; then
         if [ -s "$tar_index_raw" ]; then
             echo "Compressing companion file list index..."
+            CURRENT_FILE_INDEX_FILE="$FULL_INDEX_PATH"
             if gzip -9 -c "$tar_index_raw" > "$FULL_INDEX_PATH" 2>/dev/null; then
-                CURRENT_FILE_INDEX_FILE="$FULL_INDEX_PATH"
                 local index_bytes index_hr
                 index_bytes=$(stat -c %s "$FULL_INDEX_PATH" 2>/dev/null || echo 0)
                 index_hr=$(numfmt --to=iec --suffix=B "$index_bytes" 2>/dev/null || echo "${index_bytes}B")
                 log_message "Generated companion file index: ${ENCRYPTED_FILES_INDEX_NAME} (${index_hr})"
             else
                 rm -f "$FULL_INDEX_PATH" 2>/dev/null || true
+                CURRENT_FILE_INDEX_FILE=""
                 log_message "WARNING: Failed to compress companion file index with gzip."
             fi
         fi
@@ -13398,6 +13634,7 @@ run_backup() {
         local tar_warning_bool="false"
         [ "$tar_exit_code" -eq 1 ] && tar_warning_bool="true"
 
+        CURRENT_MANIFEST_FILE="${FULL_MANIFEST_PATH}"
         if generate_backup_manifest "$FULL_MANIFEST_PATH" \
             "$ENCRYPTED_TARBALL_NAME" "$archive_bytes" "$archive_size_hr" \
             "$sha256_checksum" "$cur_duration" "$cur_duration_hr" "$tar_warning_bool" \
@@ -13408,7 +13645,6 @@ run_backup() {
             "Pending" "Pending" \
             "$uncompressed_bytes" "$uncompressed_size_hr" "$compression_ratio" "$space_savings_percent" \
             "$debconf_backed_up" "$effective_aead" && [ -s "$FULL_MANIFEST_PATH" ]; then
-            CURRENT_MANIFEST_FILE="${FULL_MANIFEST_PATH}"
             log_message "Generated backup manifest: ${ENCRYPTED_MANIFEST_NAME}"
         else
             rm -f "${FULL_MANIFEST_PATH}" 2>/dev/null || true
@@ -13423,11 +13659,12 @@ run_backup() {
     CURRENT_PIN_FILE=""
     if [ "$pin_backup" = true ]; then
         echo "Creating retention hold pin marker..."
+        CURRENT_PIN_FILE="$FULL_PIN_PATH"
         if create_pin_metadata_file "$FULL_PIN_PATH" "${pin_reason:-Manual retention hold}" && [ -f "$FULL_PIN_PATH" ]; then
-            CURRENT_PIN_FILE="$FULL_PIN_PATH"
             log_message "Archive marked as pinned (retention hold): ${ENCRYPTED_PIN_NAME}"
         else
             rm -f -- "${FULL_PIN_PATH}" 2>/dev/null || true
+            CURRENT_PIN_FILE=""
             local _pin_err="ERROR: Failed to create retention hold pin marker '${FULL_PIN_PATH}'."
             log_message "$_pin_err"
             echo "$_pin_err" >&2
@@ -13680,7 +13917,7 @@ run_backup() {
         if [ -n "$CURRENT_FILE_INDEX_FILE" ] && [ -s "$CURRENT_FILE_INDEX_FILE" ]; then
             cache_sidecar_file "$FULL_INDEX_PATH" "$ENCRYPTED_FILES_INDEX_NAME" || true
         fi
-        local local_backup_path
+        local local_backup_path=""
         if [ "$local_archive_copied" = true ] && local_backup_path=$(get_local_backup_path --no-mount 2>/dev/null) && [ -n "$local_backup_path" ] && [ -d "$local_backup_path" ]; then
             update_manifest_destination_status "${local_backup_path}/${ENCRYPTED_MANIFEST_NAME}" "cloud_backup" "OK"
         fi
@@ -13740,7 +13977,7 @@ run_backup() {
                         cloud_backup_status="OK (pin upload failed)"
                         update_manifest_destination_status "$FULL_MANIFEST_PATH" "cloud_backup" "$cloud_backup_status"
                         cache_sidecar_file "$FULL_MANIFEST_PATH" "$ENCRYPTED_MANIFEST_NAME" || true
-                        if [ -n "${local_backup_path:-}" ] && [ -d "${local_backup_path:-}" ]; then
+                        if [ "$local_archive_copied" = true ] && [ -n "${local_backup_path:-}" ] && [ -d "${local_backup_path:-}" ]; then
                             update_manifest_destination_status "${local_backup_path}/${ENCRYPTED_MANIFEST_NAME}" "cloud_backup" "$cloud_backup_status"
                         fi
                         if [ -f "${FULL_MANIFEST_PATH}" ]; then
@@ -13890,6 +14127,20 @@ run_backup() {
             if [ -f "${FULL_MANIFEST_PATH}" ]; then
                 update_manifest_destination_status "$FULL_MANIFEST_PATH" "cloud_backup" "$cloud_backup_status"
                 cache_sidecar_file "$FULL_MANIFEST_PATH" "$ENCRYPTED_MANIFEST_NAME" || true
+                if [[ "${ENCRYPT_MANIFEST:-${ENCRYPT_SIDECARS:-true}}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Oo][Nn])$ ]]; then
+                    local _vfail_enc_mf="${FULL_MANIFEST_PATH}.gpg"
+                    CURRENT_GENERIC_TMP_FILES+=("$_vfail_enc_mf")
+                    if encrypt_sidecar_file "${FULL_MANIFEST_PATH}" "$_vfail_enc_mf"; then
+                        rclone copy "${rclone_common_opts[@]}" --timeout 5m30s "$_vfail_enc_mf" "${BACKUP_DIR}" >> "$LOG_FILE" 2>&1 || true
+                    fi
+                    rm -f "$_vfail_enc_mf" 2>/dev/null || true
+                    local _idx_vf
+                    for _idx_vf in "${!CURRENT_GENERIC_TMP_FILES[@]}"; do
+                        [ "${CURRENT_GENERIC_TMP_FILES[$_idx_vf]:-}" = "$_vfail_enc_mf" ] && unset 'CURRENT_GENERIC_TMP_FILES[_idx_vf]'
+                    done
+                else
+                    rclone copy "${rclone_common_opts[@]}" --timeout 5m30s "${FULL_MANIFEST_PATH}" "${BACKUP_DIR}" >> "$LOG_FILE" 2>&1 || true
+                fi
             fi
             local _vfail_local_bp=""
             if _vfail_local_bp=$(get_local_backup_path --no-mount 2>/dev/null) && [ -n "$_vfail_local_bp" ] && [ -f "${_vfail_local_bp}/${ENCRYPTED_MANIFEST_NAME}" ]; then
@@ -14101,6 +14352,95 @@ run_backup() {
 #  MODULE: restore.sh
 #  DESCRIPTION: Restore engine: archive extraction, verification, selective restoration, interactive browse, permission hardening
 #==============================================================================
+
+#---
+#   FUNCTION:  unescape_tar_escape_style()
+#  DESCRIPTION:  Decodes GNU tar's default escape-style C/octal escapes
+#                (e.g. \303\251, \t, \n, \\) into raw bytes.
+#                Writes result to the variable named by $2 (preserving trailing newlines).
+#---
+unescape_tar_escape_style() {
+    local _in="$1"
+    local -n _unesc_out="$2"
+    local _c="" _oct=""
+    _unesc_out=""
+    while [ -n "$_in" ]; do
+        if [[ "$_in" == \\* ]]; then
+            _in="${_in#\\}"
+            [ -z "$_in" ] && { _unesc_out+="\\"; break; }
+            if [[ "$_in" =~ ^([0-7]{3})(.*)$ ]]; then
+                _oct="${BASH_REMATCH[1]}"
+                _in="${BASH_REMATCH[2]}"
+                printf -v _c '%b' "\\0${_oct}"
+                _unesc_out+="$_c"
+            else
+                _c="${_in:0:1}"
+                _in="${_in:1}"
+                case "$_c" in
+                    a) _unesc_out+=$'\a' ;;
+                    b) _unesc_out+=$'\b' ;;
+                    f) _unesc_out+=$'\f' ;;
+                    n) _unesc_out+=$'\n' ;;
+                    r) _unesc_out+=$'\r' ;;
+                    t) _unesc_out+=$'\t' ;;
+                    v) _unesc_out+=$'\v' ;;
+                    \\) _unesc_out+="\\" ;;
+                    *) _unesc_out+="\\${_c}" ;;
+                esac
+            fi
+        else
+            _unesc_out+="${_in%%\\*}"
+            if [[ "$_in" == *\\* ]]; then
+                _in="\\${_in#*\\}"
+            else
+                break
+            fi
+        fi
+    done
+}
+
+#---
+#   FUNCTION:  escape_tar_index_regex()
+#  DESCRIPTION:  Escapes a raw path into an ERE matching either the literal path
+#                or GNU tar's default 'escape'-quoted form (e.g. \303\251, \\)
+#                used in companion .files.gz indexes.
+#---
+escape_tar_index_regex() {
+    local _s="$1"
+    local _raw_re
+    _raw_re=$(escape_regex_literal "$_s")
+    local LC_ALL=C
+    local _tar_esc="" _i _ch _ord
+    for (( _i=0; _i < ${#_s}; _i++ )); do
+        _ch="${_s:_i:1}"
+        case "$_ch" in
+            \\) _tar_esc+='\\' ;;
+            $'\a') _tar_esc+='\a' ;;
+            $'\b') _tar_esc+='\b' ;;
+            $'\f') _tar_esc+='\f' ;;
+            $'\n') _tar_esc+='\n' ;;
+            $'\r') _tar_esc+='\r' ;;
+            $'\t') _tar_esc+='\t' ;;
+            $'\v') _tar_esc+='\v' ;;
+            *)
+                printf -v _ord '%d' "'$_ch"
+                if [ "$_ord" -lt 32 ] || [ "$_ord" -ge 127 ]; then
+                    printf -v _ch '\\%03o' "$_ord"
+                fi
+                _tar_esc+="$_ch"
+                ;;
+        esac
+    done
+    if [ "$_tar_esc" = "$_s" ]; then
+        printf '%s' "$_raw_re"
+    elif [[ "$_s" == *$'\n'* ]]; then
+        escape_regex_literal "$_tar_esc"
+    else
+        local _esc_re
+        _esc_re=$(escape_regex_literal "$_tar_esc")
+        printf '(%s|%s)' "$_raw_re" "$_esc_re"
+    fi
+}
 
 ##---
 #   FUNCTION:  normalize_restore_pattern()
@@ -14746,46 +15086,14 @@ interactive_browse_archive_files() {
 
                 local added_count=0
                 for item in "${picks_to_add[@]}"; do
-                    local norm_item esc_item unesc_item
+                    local norm_item esc_item unesc_item=""
                     # Unescape GNU tar's default escape-style C/octal escapes (e.g. \303\251, \t, \\)
                     # before wildcard-escaping for tar --no-unquote
-                    local _in="$item" _c="" _oct=""
-                    unesc_item=""
-                    while [ -n "$_in" ]; do
-                        if [[ "$_in" == \\* ]]; then
-                            _in="${_in#\\}"
-                            [ -z "$_in" ] && { unesc_item+="\\"; break; }
-                            if [[ "$_in" =~ ^([0-7]{3})(.*)$ ]]; then
-                                _oct="${BASH_REMATCH[1]}"
-                                _in="${BASH_REMATCH[2]}"
-                                printf -v _c "\\0${_oct}"
-                                unesc_item+="$_c"
-                            else
-                                _c="${_in:0:1}"
-                                _in="${_in:1}"
-                                case "$_c" in
-                                    a) unesc_item+=$'\a' ;;
-                                    b) unesc_item+=$'\b' ;;
-                                    f) unesc_item+=$'\f' ;;
-                                    n) unesc_item+=$'\n' ;;
-                                    r) unesc_item+=$'\r' ;;
-                                    t) unesc_item+=$'\t' ;;
-                                    v) unesc_item+=$'\v' ;;
-                                    \\) unesc_item+="\\" ;;
-                                    *) unesc_item+="\\${_c}" ;;
-                                esac
-                            fi
-                        else
-                            unesc_item+="${_in%%\\*}"
-                            if [[ "$_in" == *\\* ]]; then
-                                _in="\\${_in#*\\}"
-                            else
-                                break
-                            fi
-                        fi
-                    done
-                    esc_item=$(escape_tar_wildcard_literal "$unesc_item")
-                    if norm_item=$(normalize_restore_pattern --exact "$esc_item"); then
+                    unescape_tar_escape_style "$item" unesc_item
+                    esc_item=$(escape_tar_wildcard_literal "$unesc_item" && printf 'x')
+                    esc_item="${esc_item%$'\nx'}"
+                    if norm_item=$(normalize_restore_pattern --exact "$esc_item" && printf 'x'); then
+                        norm_item="${norm_item%$'\nx'}"
                         local already_has=false
                         for existing in "${selected_items[@]}"; do
                             [ "$existing" = "$norm_item" ] && already_has=true && break
@@ -15655,7 +15963,7 @@ run_restore() {
                     _lit_check="${_lit_check//\\\[/[}"
                     _lit_check="${_lit_check//\\\]/]}"
                     local _esc_lit_re _lit_prefix_re
-                    _esc_lit_re=$(escape_regex_literal "$_lit_check")
+                    _esc_lit_re=$(escape_tar_index_regex "$_lit_check")
                     if [[ "$_rp" != ./* ]]; then
                         _lit_prefix_re="(^[^[:space:]]+([[:space:]]+[^[:space:]]+){4}[[:space:]]+(\./)?|/)"
                     else
@@ -15741,7 +16049,7 @@ run_restore() {
                 fi
                 if [ "$_explicit_occ_idx_valid" = true ] && [[ "$p" == ./* ]] && [[ ! "$p" =~ (^|[^\\])(\\\\)*[*?\[] ]]; then
                     local esc_p
-                    esc_p=$(escape_regex_literal "$rel_path")
+                    esc_p=$(escape_tar_index_regex "$rel_path")
                     if gzip -dc "$occ_index_file" 2>/dev/null | grep -q -m 1 -E "(^d[^[:space:]]*([[:space:]]+[^[:space:]]+){4}[[:space:]]+(\./)?${esc_p}(/|$)|^[^[:space:]]+([[:space:]]+[^[:space:]]+){4}[[:space:]]+(\./)?${esc_p}/)"; then
                         _explicit_occ_has_dir=true
                         _explicit_occ_dir_pat="$p"
@@ -15797,7 +16105,7 @@ run_restore() {
                 if [ "$occ_index_valid" = true ]; then
                     local clean_p="${unesc_p#./}"
                     local esc_p
-                    esc_p=$(escape_regex_literal "$clean_p")
+                    esc_p=$(escape_tar_index_regex "$clean_p")
                     if ! gzip -dc "$occ_index_file" 2>/dev/null | grep -q -m 1 -E "^[^d][^[:space:]]*([[:space:]]+[^[:space:]]+){4}[[:space:]]+(\./)?${esc_p}( -> | link to |$)" || \
                        gzip -dc "$occ_index_file" 2>/dev/null | grep -q -m 1 -E "(^d[^[:space:]]*([[:space:]]+[^[:space:]]+){4}[[:space:]]+(\./)?${esc_p}(/|$)|^[^[:space:]]+([[:space:]]+[^[:space:]]+){4}[[:space:]]+(\./)?${esc_p}/)"; then
                         patterns_safe_for_occurrence=false
@@ -16754,8 +17062,17 @@ run_verify() {
                 echo "Streaming cloud archive to verify SHA-256 checksum..."
                 local actual_hash=""
                 local rclone_err_file actual_hash_file
-                rclone_err_file=$(mktemp "${TMPDIR:-/tmp}/rclone_cat_err.XXXXXX")
-                actual_hash_file=$(mktemp "${TMPDIR:-/tmp}/rclone_cat_hash.XXXXXX")
+                if ! rclone_err_file=$(mktemp "${TMPDIR:-/tmp}/rclone_cat_err.XXXXXX") || [ -z "$rclone_err_file" ]; then
+                    local ERROR_MSG="ERROR: Failed to create temporary file for cloud checksum verification."
+                    log_message "$ERROR_MSG"; echo "$ERROR_MSG" >&2
+                    return 1
+                fi
+                if ! actual_hash_file=$(mktemp "${TMPDIR:-/tmp}/rclone_cat_hash.XXXXXX") || [ -z "$actual_hash_file" ]; then
+                    rm -f "$rclone_err_file" 2>/dev/null
+                    local ERROR_MSG="ERROR: Failed to create temporary file for cloud checksum verification."
+                    log_message "$ERROR_MSG"; echo "$ERROR_MSG" >&2
+                    return 1
+                fi
                 CURRENT_GENERIC_TMP_FILES+=("$rclone_err_file" "$actual_hash_file")
 
                 rclone cat "${RCLONE_STREAM_OPTS[@]}" "${BACKUP_DIR}${backup_choice}" 2>"$rclone_err_file" \
@@ -16865,7 +17182,7 @@ run_verify() {
     CURRENT_VERIFY_TMP_DIR="$verify_tmp_dir"
 
     local -a gpg_pk_opts=(--batch --yes --no-tty)
-    if [ -t 0 ] && [ -z "${UNATTENDED:-}" ] && [ "${cli_yes:-false}" != true ]; then
+    if [ -t 0 ] && [ -z "${UNATTENDED:-}" ]; then
         gpg_pk_opts=(--yes)
     fi
 
@@ -17287,8 +17604,14 @@ display_manifest() {
 
             # 4. Local sidecar cache fallback (useful when offline and local drive is unmounted)
             if [ -z "$cloud_manifest_name" ] && [ -n "${SIDECAR_CACHE_DIR:-}" ] && [ -d "${SIDECAR_CACHE_DIR}" ]; then
-                local cache_manifest_name=""
-                cache_manifest_name=$(find "${SIDECAR_CACHE_DIR}" -maxdepth 1 -type f -name "${TARBALL_BASENAME}_*.manifest.json" -printf "%f\n" 2>/dev/null | grep -E "$(get_manifest_filename_regex)" | sort -V -r | head -n 1)
+                local cache_manifest_name="" _cand_cmf
+                while IFS= read -r _cand_cmf; do
+                    [ -z "$_cand_cmf" ] && continue
+                    if [ -s "${SIDECAR_CACHE_DIR}/${_cand_cmf}" ] && grep -q '^[[:space:]]*{' "${SIDECAR_CACHE_DIR}/${_cand_cmf}" 2>/dev/null; then
+                        cache_manifest_name="$_cand_cmf"
+                        break
+                    fi
+                done < <(find "${SIDECAR_CACHE_DIR}" -maxdepth 1 -type f -size +0c -name "${TARBALL_BASENAME}_*.manifest.json" -printf "%f\n" 2>/dev/null | grep -E "$(get_manifest_filename_regex)" | sort -V -r)
                 [ -n "$cache_manifest_name" ] && manifest_candidates+=("cache|${cache_manifest_name}|${SIDECAR_CACHE_DIR}/${cache_manifest_name}")
             fi
 
@@ -17454,12 +17777,12 @@ display_manifest() {
                     local cloud_mf=""
                     local _cloud_lsf_mf
                     _cloud_lsf_mf=$(get_cloud_lsf 2>/dev/null || true)
-                    if grep -q -x -F -- "${target_base}.manifest.json.gpg" <<< "$_cloud_lsf_mf"; then
-                        cloud_mf="${target_base}.manifest.json.gpg"
-                    elif grep -q -x -F -- "${target_base}.manifest.json" <<< "$_cloud_lsf_mf"; then
+                    if grep -q -x -F -- "${target_base}.manifest.json" <<< "$_cloud_lsf_mf"; then
                         cloud_mf="${target_base}.manifest.json"
+                    elif grep -q -x -F -- "${target_base}.manifest.json.gpg" <<< "$_cloud_lsf_mf"; then
+                        cloud_mf="${target_base}.manifest.json.gpg"
                     else
-                        cloud_mf=$(grep -E "$(get_manifest_filename_regex)" <<< "$_cloud_lsf_mf" | grep -F -- "$target_base" | sort -V -r | head -n 1 || true)
+                        cloud_mf=$(grep -E "$(get_manifest_filename_regex)" <<< "$_cloud_lsf_mf" | grep -F -- "$target_base" | awk '{ k=$0; sub(/\.gpg$/, "", k); p=($0 ~ /\.gpg$/ ? 1 : 0); print k "\t" p "\t" $0 }' | sort -t$'\t' -k1,1Vr -k2,2n | cut -f3- | head -n 1 || true)
                     fi
                     if [ -n "$cloud_mf" ]; then
                         [[ "$cloud_mf" == *.gpg ]] && { ensure_sidecar_decryption_password "$cloud_mf" || true; }
@@ -17516,6 +17839,10 @@ except Exception as e:
     print(f"Error parsing manifest JSON: {e}", file=sys.stderr)
     sys.exit(1)
 
+if not isinstance(data, dict):
+    print("Error parsing manifest JSON: root must be a JSON object", file=sys.stderr)
+    sys.exit(1)
+
 source = sys.argv[1] if len(sys.argv) > 1 else "Unknown"
 
 is_tty = sys.stdout.isatty()
@@ -17523,12 +17850,12 @@ c_bold = "\033[1m" if is_tty else ""
 c_yellow = "\033[33m" if is_tty else ""
 c_reset = "\033[0m" if is_tty else ""
 
-archive = data.get("archive", {})
-comp = archive.get("compression", {})
-enc = archive.get("encryption", {})
-sys_st = data.get("system_state", {})
-exec_st = data.get("execution", {})
-dest = exec_st.get("destinations", {})
+archive = data.get("archive") if isinstance(data.get("archive"), dict) else {}
+comp = archive.get("compression") if isinstance(archive.get("compression"), dict) else {}
+enc = archive.get("encryption") if isinstance(archive.get("encryption"), dict) else {}
+sys_st = data.get("system_state") if isinstance(data.get("system_state"), dict) else {}
+exec_st = data.get("execution") if isinstance(data.get("execution"), dict) else {}
+dest = exec_st.get("destinations") if isinstance(exec_st.get("destinations"), dict) else {}
 
 created_at = data.get("created_at", "N/A")
 host = data.get("host", "N/A")
@@ -18046,11 +18373,16 @@ for path in file_paths:
             d = json.load(fp)
     except Exception:
         continue
+    if not isinstance(d, dict):
+        continue
 
-    archive = d.get("archive", {})
-    created_at = d.get("created_at", "")
-    ts_tag = d.get("timestamp_tag", "")
-    fn = archive.get("filename", os.path.basename(path).replace(".manifest.json", ""))
+    archive = d.get("archive") if isinstance(d.get("archive"), dict) else {}
+    d["archive"] = archive
+    if not isinstance(d.get("execution"), dict):
+        d["execution"] = {}
+    created_at = d.get("created_at") or ""
+    ts_tag = d.get("timestamp_tag") or ""
+    fn = archive.get("filename") or os.path.basename(path).replace(".manifest.json", "")
     key = ts_tag if ts_tag else fn
 
     # Determine location tag
@@ -18079,7 +18411,7 @@ for path in file_paths:
 
 sorted_records = sorted(
     records.values(),
-    key=lambda r: (r.get("created_at", ""), r.get("timestamp_tag", ""), r.get("_key", ""))
+    key=lambda r: (str(r.get("created_at") or ""), str(r.get("timestamp_tag") or ""), str(r.get("_key") or ""))
 )
 
 if not sorted_records:
@@ -18088,8 +18420,8 @@ if not sorted_records:
 
 # Compute chronological deltas across the entire sequence
 for i, r in enumerate(sorted_records):
-    cur_sz = r.get("archive", {}).get("size_bytes", 0)
-    cur_u = r.get("archive", {}).get("uncompressed_bytes", 0)
+    cur_sz = int((r.get("archive") or {}).get("size_bytes") or 0)
+    cur_u = int((r.get("archive") or {}).get("uncompressed_bytes") or 0)
 
     if i == 0:
         r["_delta_sz_bytes"] = 0
@@ -18099,8 +18431,8 @@ for i, r in enumerate(sorted_records):
         r["_delta_u_bytes"] = 0
         r["_delta_u_str"] = "—"
     else:
-        prev_sz = sorted_records[i-1].get("archive", {}).get("size_bytes", 0)
-        prev_u = sorted_records[i-1].get("archive", {}).get("uncompressed_bytes", 0)
+        prev_sz = int((sorted_records[i-1].get("archive") or {}).get("size_bytes") or 0)
+        prev_u = int((sorted_records[i-1].get("archive") or {}).get("uncompressed_bytes") or 0)
 
         diff = cur_sz - prev_sz
         pct = (diff / prev_sz) * 100.0 if prev_sz > 0 else 0.0
@@ -18228,26 +18560,29 @@ print(header)
 print("-" * 96)
 
 for r in display_records:
-    dt_raw = r.get("created_at", "")
+    dt_raw = str(r.get("created_at") or "")
     if "T" in dt_raw:
         dt_str = dt_raw.replace("T", " ").replace("Z", "")
     else:
-        dt_str = r.get("timestamp_tag", "Unknown").replace("_", " ")
+        dt_str = str(r.get("timestamp_tag") or "Unknown").replace("_", " ")
 
-    arch_sz = r.get("archive", {}).get("size_human", "—")
-    delta_str = r.get("_delta_sz_str", "—")
-    delta_col = r.get("_delta_sz_color", "")
+    arch_obj = r.get("archive") if isinstance(r.get("archive"), dict) else {}
+    exec_obj = r.get("execution") if isinstance(r.get("execution"), dict) else {}
+
+    arch_sz = arch_obj.get("size_human") or "—"
+    delta_str = r.get("_delta_sz_str") or "—"
+    delta_col = r.get("_delta_sz_color") or ""
     delta_cell = f"{delta_col}{delta_str:<18}{c_reset}" if delta_col else f"{delta_str:<18}"
 
-    uncomp = r.get("archive", {}).get("uncompressed_human", "—")
+    uncomp = arch_obj.get("uncompressed_human") or "—"
     if not uncomp or uncomp == "unknown": uncomp = "—"
 
-    ratio = r.get("archive", {}).get("compression_ratio", "—")
+    ratio = arch_obj.get("compression_ratio") or "—"
     if not ratio or ratio == "unknown": ratio = "—"
 
-    dur = r.get("execution", {}).get("duration_human", "—")
-    dest = r.get("_loc_label", "Local")
-    if r.get("execution", {}).get("tar_warnings", False):
+    dur = exec_obj.get("duration_human") or "—"
+    dest = r.get("_loc_label") or "Local"
+    if exec_obj.get("tar_warnings", False):
         dest += " (warn)"
 
     print(f"{dt_str:<19}  {arch_sz:<12}  {delta_cell}  {uncomp:<12}  {ratio:<7}  {dur:<9}  {dest}")
@@ -18255,20 +18590,20 @@ for r in display_records:
 print("-" * 96)
 
 # Summary Section
-all_sizes = [r.get("archive", {}).get("size_bytes", 0) for r in sorted_records if r.get("archive", {}).get("size_bytes")]
-all_uncomps = [r.get("archive", {}).get("uncompressed_bytes", 0) for r in sorted_records if r.get("archive", {}).get("uncompressed_bytes")]
-all_durs = [r.get("execution", {}).get("duration_seconds", 0) for r in sorted_records if r.get("execution", {}).get("duration_seconds")]
+all_sizes = [(r.get("archive") or {}).get("size_bytes", 0) for r in sorted_records if isinstance(r.get("archive"), dict) and r["archive"].get("size_bytes")]
+all_uncomps = [(r.get("archive") or {}).get("uncompressed_bytes", 0) for r in sorted_records if isinstance(r.get("archive"), dict) and r["archive"].get("uncompressed_bytes")]
+all_durs = [(r.get("execution") or {}).get("duration_seconds", 0) for r in sorted_records if isinstance(r.get("execution"), dict) and r["execution"].get("duration_seconds")]
 
 ratios = []
 for r in sorted_records:
-    rc = r.get("archive", {}).get("compression_ratio", "")
-    if rc and rc.endswith("x"):
+    rc = (r.get("archive") if isinstance(r.get("archive"), dict) else {}).get("compression_ratio") or ""
+    if isinstance(rc, str) and rc.endswith("x"):
         try: ratios.append(float(rc[:-1]))
         except ValueError: pass
 
 print(f"{c_bold}Summary Statistics:{c_reset}")
-t_start = sorted_records[0].get("created_at", "").replace("T", " ").replace("Z", "")
-t_end = sorted_records[-1].get("created_at", "").replace("T", " ").replace("Z", "")
+t_start = str(sorted_records[0].get("created_at") or "").replace("T", " ").replace("Z", "")
+t_end = str(sorted_records[-1].get("created_at") or "").replace("T", " ").replace("Z", "")
 print(f"  Total Backups Analyzed : {len(sorted_records)} (span: {t_start} to {t_end})")
 
 if all_sizes:
@@ -18608,7 +18943,7 @@ list_archive_contents() {
         fi
 
         local grep_color="auto"
-        [ "$use_pager" = true ] && [ "${pager_cmd[0]}" != "cat" ] && [ -t 1 ] && grep_color="always"
+        [ -t 1 ] && grep_color="always"
 
         if [ -n "$local_index_file" ]; then
             if [[ "$local_index_file" == *.gpg ]]; then
@@ -18715,8 +19050,9 @@ try:
     rx = re.compile(rx_pat, re.IGNORECASE)
 except re.error:
     rx = re.compile(re.escape(pat), re.IGNORECASE)
-prefix_rx = re.compile(r"^((?:[cb]\S+\s+\S+\s+\d+,\s+\d+\s+\S+\s+\S+\s+)|(?:\S+\s+){5})(.*)$")
-link_rx = re.compile(r"^(.*?)(\s+(?:->|link to)\s+.*)$")
+prefix_rx = re.compile(r"^((?:[cb]\S+\s+\S+\s+\d+,\s+\d+\s+\S+\s+\S+ )|(?:(?:\S+\s+){4}\S+ ))(.*)$")
+sym_rx = re.compile(r"^(.*?)( -> .*)$")
+hard_rx = re.compile(r"^(.*?)( link to .*)$")
 try:
     for line in sys.stdin:
         raw = line.rstrip("\r\n")
@@ -18725,8 +19061,12 @@ try:
             continue
         meta, rest = m.group(1), m.group(2)
         path_part, link_suffix = rest, ""
-        if raw[:1] in ("l", "h"):
-            lm = link_rx.match(rest)
+        if raw[:1] == "l":
+            lm = sym_rx.match(rest)
+            if lm:
+                path_part, link_suffix = lm.group(1), lm.group(2)
+        elif raw[:1] == "h":
+            lm = hard_rx.match(rest)
             if lm:
                 path_part, link_suffix = lm.group(1), lm.group(2)
         if rx.search(path_part):
@@ -18742,12 +19082,14 @@ except BrokenPipeError:
                 {
                     path = $0
                     if ($0 ~ /^[cb]/ && $3 ~ /,$/) {
-                        sub(/^([^[:space:]]+[[:space:]]+){6}/, "", path)
+                        sub(/^([^[:space:]]+[[:space:]]+){5}[^[:space:]]+ /, "", path)
                     } else {
-                        sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                        sub(/^([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ /, "", path)
                     }
-                    if (substr($0, 1, 1) == "l" || substr($0, 1, 1) == "h") {
-                        sub(/ (->|link to) .*$/, "", path)
+                    if (substr($0, 1, 1) == "l") {
+                        sub(/ -> .*$/, "", path)
+                    } else if (substr($0, 1, 1) == "h") {
+                        sub(/ link to .*$/, "", path)
                     }
                     lpath = tolower(path)
                     if (is_fixed ? index(lpath, lpat) > 0 : lpath ~ lpat) print $0
@@ -18768,12 +19110,12 @@ except BrokenPipeError:
             else
                 if [ -n "$pattern_filter" ]; then
                     gzip -dc "$local_index_file" 2>/dev/null \
-                        | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+|([^[:space:]]+[[:space:]]+){5})//' \
+                        | sed -E -e '/^l/s/ -> .*$//' -e '/^h/s/ link to .*$//' -e 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+ |([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ )//' \
                         | grep --color="$grep_color" "${grep_filter_opts[@]}" -e "$pattern_filter" \
                         | "${pager_cmd[@]}" || true
                 else
                     gzip -dc "$local_index_file" 2>/dev/null \
-                        | sed -E -e '/^[lh]/s/ (->|link to) .*$//' -e 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+|([^[:space:]]+[[:space:]]+){5})//' \
+                        | sed -E -e '/^l/s/ -> .*$//' -e '/^h/s/ link to .*$//' -e 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+ |([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ )//' \
                         | "${pager_cmd[@]}" || true
                 fi
             fi
@@ -18901,8 +19243,9 @@ try:
     rx = re.compile(rx_pat, re.IGNORECASE)
 except re.error:
     rx = re.compile(re.escape(pat), re.IGNORECASE)
-prefix_rx = re.compile(r"^((?:[cb]\S+\s+\S+\s+\d+,\s+\d+\s+\S+\s+\S+\s+)|(?:\S+\s+){5})(.*)$")
-link_rx = re.compile(r"^(.*?)(\s+(?:->|link to)\s+.*)$")
+prefix_rx = re.compile(r"^((?:[cb]\S+\s+\S+\s+\d+,\s+\d+\s+\S+\s+\S+ )|(?:(?:\S+\s+){4}\S+ ))(.*)$")
+sym_rx = re.compile(r"^(.*?)( -> .*)$")
+hard_rx = re.compile(r"^(.*?)( link to .*)$")
 try:
     for line in sys.stdin:
         raw = line.rstrip("\r\n")
@@ -18911,8 +19254,12 @@ try:
             continue
         meta, rest = m.group(1), m.group(2)
         path_part, link_suffix = rest, ""
-        if raw[:1] in ("l", "h"):
-            lm = link_rx.match(rest)
+        if raw[:1] == "l":
+            lm = sym_rx.match(rest)
+            if lm:
+                path_part, link_suffix = lm.group(1), lm.group(2)
+        elif raw[:1] == "h":
+            lm = hard_rx.match(rest)
             if lm:
                 path_part, link_suffix = lm.group(1), lm.group(2)
         if rx.search(path_part):
@@ -18928,12 +19275,14 @@ except BrokenPipeError:
                 {
                     path = $0
                     if ($0 ~ /^[cb]/ && $3 ~ /,$/) {
-                        sub(/^([^[:space:]]+[[:space:]]+){6}/, "", path)
+                        sub(/^([^[:space:]]+[[:space:]]+){5}[^[:space:]]+ /, "", path)
                     } else {
-                        sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                        sub(/^([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ /, "", path)
                     }
-                    if (substr($0, 1, 1) == "l" || substr($0, 1, 1) == "h") {
-                        sub(/ (->|link to) .*$/, "", path)
+                    if (substr($0, 1, 1) == "l") {
+                        sub(/ -> .*$/, "", path)
+                    } else if (substr($0, 1, 1) == "h") {
+                        sub(/ link to .*$/, "", path)
                     }
                     lpath = tolower(path)
                     if (is_fixed ? index(lpath, lpat) > 0 : lpath ~ lpat) print $0
@@ -19304,7 +19653,7 @@ find_file() {
     if [[ "$source_filter" =~ ^(auto|cloud|all)$ ]]; then
         [ "$source_filter" != "auto" ] && echo "Querying cloud file indices (${BACKUP_DIR})..." >&2
         local cloud_indices=() c_idx
-        mapfile -t cloud_indices < <(get_cloud_lsf 2>/dev/null | grep -E "$(get_file_index_regex)" | sort -V -r)
+        mapfile -t cloud_indices < <(get_cloud_lsf 2>/dev/null | grep -E "$(get_file_index_regex)" | awk '{ k=$0; sub(/\.gpg$/, "", k); p=($0 ~ /\.gpg$/ ? 1 : 0); print k "\t" p "\t" $0 }' | sort -t$'\t' -k1,1Vr -k2,2n | cut -f3-)
         local _has_new_cloud_idx=false
         local -a _uncached_gpg_idxs=()
         for c_idx in "${cloud_indices[@]}"; do
@@ -19407,12 +19756,14 @@ find_file() {
                 | awk '{
                     path = $0
                     if ($0 ~ /^[cb]/ && $3 ~ /,$/) {
-                        sub(/^([^[:space:]]+[[:space:]]+){6}/, "", path)
+                        sub(/^([^[:space:]]+[[:space:]]+){5}[^[:space:]]+ /, "", path)
                     } else {
-                        sub(/^([^[:space:]]+[[:space:]]+){5}/, "", path)
+                        sub(/^([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ /, "", path)
                     }
-                    if (substr($0, 1, 1) == "l" || substr($0, 1, 1) == "h") {
-                        sub(/ (->|link to) .*$/, "", path)
+                    if (substr($0, 1, 1) == "l") {
+                        sub(/ -> .*$/, "", path)
+                    } else if (substr($0, 1, 1) == "h") {
+                        sub(/ link to .*$/, "", path)
                     }
                     print path
                 }' \
@@ -19500,27 +19851,53 @@ find_file() {
                 echo "-------------------------------------------------------------------------------"
             } >> "$results_tmp"
 
+            local -a _arc_raw_lines=() _arc_path_parts=() _arc_clean_paths=() _arc_hl_paths=()
+            local _arc_truncated=false
             local line_idx=0 raw_line
+            local _tar_prefix_re='^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+ |([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ )(.*)$'
             for raw_line in "${raw_matches[@]}"; do
                 [ -z "$raw_line" ] && continue
                 ((line_idx++))
 
                 if [ "$match_limit" -gt 0 ] && [ "$line_idx" -gt "$match_limit" ]; then
-                    if [ "$line_idx" -eq $(( 10#${match_limit} + 1 )) ]; then
-                        echo "  ... [showing first ${match_limit} of ${arc_match_count} matches in this archive]" >> "$results_tmp"
-                    fi
-                    continue
+                    _arc_truncated=true
+                    break
                 fi
-
-                ((global_match_idx++))
 
                 # Strip leading whitespace-delimited columns (6 for device nodes with "major, minor", 5 otherwise)
-                local path_part
-                path_part=$(sed -E 's/^([cb][^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+,[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+|([^[:space:]]+[[:space:]]+){5})//' <<< "$raw_line")
-                local clean_path="$path_part"
-                if [[ "$raw_line" =~ ^[lh] ]]; then
-                    clean_path=$(sed -E 's/ (->|link to) .*$//' <<< "$path_part")
+                local path_part="$raw_line"
+                if [[ "$raw_line" =~ $_tar_prefix_re ]]; then
+                    path_part="${BASH_REMATCH[3]}"
                 fi
+                local clean_path="$path_part"
+                if [[ "$raw_line" == l* ]]; then
+                    clean_path="${path_part%% -> *}"
+                elif [[ "$raw_line" == h* ]]; then
+                    clean_path="${path_part%% link to *}"
+                fi
+
+                _arc_raw_lines+=("$raw_line")
+                _arc_path_parts+=("$path_part")
+                _arc_clean_paths+=("$clean_path")
+            done
+
+            if [ "$grep_color" = "always" ] && [ ${#_arc_clean_paths[@]} -gt 0 ]; then
+                local _hl_entry _hl_num _hl_text
+                while IFS= read -r _hl_entry; do
+                    _hl_num="${_hl_entry%%:*}"
+                    _hl_text="${_hl_entry#*:}"
+                    if [[ "$_hl_num" =~ ^[0-9]+$ ]] && [ "$_hl_num" -ge 1 ]; then
+                        _arc_hl_paths[$(( _hl_num - 1 ))]="$_hl_text"
+                    fi
+                done < <(printf '%s\n' "${_arc_clean_paths[@]}" | GREP_COLORS="ln=:se=" grep -n --color=always "${grep_match_opts[@]}" -e "$search_pattern" 2>/dev/null || true)
+            fi
+
+            local _mi
+            for (( _mi=0; _mi<${#_arc_raw_lines[@]}; _mi++ )); do
+                ((global_match_idx++))
+                raw_line="${_arc_raw_lines[$_mi]}"
+                local path_part="${_arc_path_parts[$_mi]}"
+                local clean_path="${_arc_clean_paths[$_mi]}"
 
                 matched_archives+=("$arc_name")
                 matched_sources+=("$src_type")
@@ -19529,8 +19906,7 @@ find_file() {
 
                 local display_line
                 if [ "$grep_color" = "always" ]; then
-                    local hl_path
-                    hl_path=$(grep --color=always "${grep_match_opts[@]}" -e "$search_pattern" <<< "$clean_path" 2>/dev/null || printf '%s' "$clean_path")
+                    local hl_path="${_arc_hl_paths[$_mi]:-$clean_path}"
                     local path_suffix="${path_part#"$clean_path"}"
                     if [ "$long_format" = true ]; then
                         local meta_prefix="${raw_line%"$path_part"}"
@@ -19544,8 +19920,11 @@ find_file() {
                     display_line="$path_part"
                 fi
 
-                printf " [%d] %s\n" "$global_match_idx" "$display_line" >> "$results_tmp"
-            done
+                printf " [%d] %s\n" "$global_match_idx" "$display_line"
+            done >> "$results_tmp"
+            if [ "$_arc_truncated" = true ]; then
+                echo "  ... [showing first ${match_limit} of ${arc_match_count} matches in this archive]" >> "$results_tmp"
+            fi
         fi
     done
 
@@ -19733,9 +20112,9 @@ find_file() {
 
     echo
     echo "Restoring '${chosen_path}' from ${chosen_archive} to ${target_dest}..."
-    local unesc_chosen_path esc_chosen_path
-    # Unescape GNU tar's default escape-style double backslashes before wildcard-escaping for --no-unquote
-    unesc_chosen_path="${chosen_path//\\\\/\\}"
+    local unesc_chosen_path="" esc_chosen_path
+    # Unescape GNU tar's default escape-style C/octal escapes before wildcard-escaping for --no-unquote
+    unescape_tar_escape_style "$chosen_path" unesc_chosen_path
     esc_chosen_path=$(escape_tar_wildcard_literal "$unesc_chosen_path")
     local restore_cmd_args=(
         "--archive" "$restore_archive_arg"
@@ -19834,9 +20213,11 @@ diff_backups() {
                 if [[ "$_sz_norm" =~ ^([0-9]+(\.[0-9]+)?)([KMGTPE])?(I?B)?$ ]]; then
                     local _sz_num="${BASH_REMATCH[1]}"
                     local _sz_unit="${BASH_REMATCH[3]}"
+                    min_size_bytes=""
                     if command -v numfmt &>/dev/null; then
                         min_size_bytes=$(numfmt --from=iec "${_sz_num}${_sz_unit}" 2>/dev/null || echo "")
-                    else
+                    fi
+                    if [[ ! "$min_size_bytes" =~ ^[0-9]+$ ]]; then
                         local _sz_mult=1
                         case "$_sz_unit" in
                             "") _sz_mult=1 ;;
@@ -20018,7 +20399,7 @@ diff_backups() {
     if [[ "$source_filter" =~ ^(auto|cloud|all)$ ]]; then
         [ "$source_filter" != "auto" ] && [ "$output_format" = "text" ] && echo "Querying cloud file indices (${BACKUP_DIR})..." >&2
         local cloud_indices=() c_idx
-        mapfile -t cloud_indices < <(get_cloud_lsf 2>/dev/null | grep -E "$(get_file_index_regex)" | sort -V -r)
+        mapfile -t cloud_indices < <(get_cloud_lsf 2>/dev/null | grep -E "$(get_file_index_regex)" | awk '{ k=$0; sub(/\.gpg$/, "", k); p=($0 ~ /\.gpg$/ ? 1 : 0); print k "\t" p "\t" $0 }' | sort -t$'\t' -k1,1Vr -k2,2n | cut -f3-)
         for c_idx in "${cloud_indices[@]}"; do
             [ -z "$c_idx" ] && continue
             local arc_name="${c_idx%.files.gz.gpg}"
@@ -20500,17 +20881,36 @@ diff_backups() {
         FS = "[ \t]+"
         filter_pat = ENVIRON["FILTER_PAT"]
     }
-    function clean_path(line, is_dev_spaced,   tp) {
-        tp = substr(line, 1, 1)
+    function strip_prefix(line, is_dev_spaced) {
         if (is_dev_spaced) {
-            sub(/^([^[:space:]]+[[:space:]]+){6}/, "", line)
+            sub(/^([^[:space:]]+[[:space:]]+){5}[^[:space:]]+ /, "", line)
         } else {
-            sub(/^([^[:space:]]+[[:space:]]+){5}/, "", line)
-        }
-        if (tp == "l" || tp == "h") {
-            sub(/ (->|link to) .*$/, "", line)
+            sub(/^([^[:space:]]+[[:space:]]+){4}[^[:space:]]+ /, "", line)
         }
         return line
+    }
+    function clean_path(line, is_dev_spaced,   tp) {
+        tp = substr(line, 1, 1)
+        line = strip_prefix(line, is_dev_spaced)
+        if (tp == "l") {
+            sub(/ -> .*$/, "", line)
+        } else if (tp == "h") {
+            sub(/ link to .*$/, "", line)
+        }
+        return line
+    }
+    function extract_link_target(line, is_dev_spaced,   tp, idx) {
+        tp = substr(line, 1, 1)
+        if (tp != "l" && tp != "h") return ""
+        line = strip_prefix(line, is_dev_spaced)
+        if (tp == "l") {
+            idx = index(line, " -> ")
+            if (idx > 0) return substr(line, idx + 4)
+        } else if (tp == "h") {
+            idx = index(line, " link to ")
+            if (idx > 0) return substr(line, idx + 9)
+        }
+        return ""
     }
     function path_matches(path) {
         if (filter_pat == "") return 1
@@ -20528,6 +20928,7 @@ diff_backups() {
         f1_size[p] = sz
         f1_mtime[p] = (dev_spaced ? $5 " " $6 : $4 " " $5)
         f1_type[p] = tp
+        f1_target[p] = extract_link_target($0, dev_spaced)
         f1_present[p] = 1
         f1_count++
         f1_bytes += sz
@@ -20542,6 +20943,7 @@ diff_backups() {
         if (p == "./" || p == ".") next
         sz2 = (is_dev ? 0 : $3 + 0)
         mt2 = (dev_spaced ? $5 " " $6 : $4 " " $5)
+        lt2 = extract_link_target($0, dev_spaced)
         f2_present[p] = 1
         f2_count++
         f2_bytes += sz2
@@ -20558,7 +20960,8 @@ diff_backups() {
             sz1 = f1_size[p]
             mt1 = f1_mtime[p]
             tp1 = f1_type[p]
-            if (sz1 != sz2 || mt1 != mt2 || tp1 != tp2) {
+            lt1 = f1_target[p]
+            if (sz1 != sz2 || mt1 != mt2 || tp1 != tp2 || lt1 != lt2) {
                 delta = sz2 - sz1
                 abs_delta = (delta < 0 ? -delta : delta)
                 mod_count++
@@ -20598,13 +21001,15 @@ diff_backups() {
         local diff_sorted="${diff_tmp_dir}/records.sorted"
         : > "$diff_records"
 
+        exec 3>"$diff_records"
         while IFS= read -r line; do
             if [[ "$line" == SUMMARY$'\t'* ]]; then
                 summary_line="$line"
             else
-                printf '%s\n' "$line" >> "$diff_records"
+                printf '%s\n' "$line" >&3
             fi
         done
+        exec 3>&-
 
         local _sort_rc=0
         if [ "$sort_mode" = "delta" ]; then
@@ -20856,7 +21261,7 @@ install_systemd_timer() {
     fi
 
     if command -v systemd-analyze &>/dev/null; then
-        if ! systemd-analyze calendar "$schedule" &>/dev/null; then
+        if ! systemd-analyze calendar -- "$schedule" &>/dev/null; then
             echo "ERROR: Invalid systemd calendar schedule expression: '${schedule}'." >&2
             echo "Example valid schedules: 'daily', 'weekly', '*-*-* 00:45:00', 'Mon *-*-* 02:00:00'" >&2
             return 1
@@ -21241,7 +21646,10 @@ manage_systemd_timer() {
             1) status_systemd_timer ;;
             2)
                 local j_input=""
-                read -r -p "Enter number of log lines to view (or 'f' to follow/stream) [default: 50]: " j_input
+                if ! read -r -p "Enter number of log lines to view (or 'f' to follow/stream) [default: 50]: " j_input; then
+                    echo
+                    continue
+                fi
                 case "$j_input" in
                     [fF]|follow|-f|--follow)
                         journal_systemd_timer -f 50
@@ -21584,8 +21992,8 @@ init_config() {
 #LOG_FILE="${SOURCE_DIR}/backup_${CURRENT_USER}.log"
 
 # Path to the concurrency lockfile preventing overlapping runs.
-# Default: /run/user/<UID>/backup_${CURRENT_USER}.lock (fallback: /tmp/backup_${CURRENT_USER}.lock)
-#LOCK_FILE="/run/user/1000/backup_${CURRENT_USER}.lock"
+# Default: "${CONFIG_DIR}/backup.lock"
+#LOCK_FILE="${CONFIG_DIR}/backup.lock"
 
 # Preserve the local encrypted archive in $SOURCE_DIR if cloud upload fails.
 # Note: If both cloud remote and local drive are unavailable/fail, the archive is
@@ -22456,7 +22864,11 @@ check_config() {
             done
         fi
         if [ -z "$pass_source" ] && command -v secret-tool &>/dev/null; then
-            keyring_pass=$(secret-tool lookup service backup_script user "$CURRENT_USER" 2>/dev/null || true)
+            if command -v timeout &>/dev/null; then
+                keyring_pass=$(timeout 5s secret-tool lookup service backup_script user "$CURRENT_USER" 2>/dev/null || true)
+            else
+                keyring_pass=$(secret-tool lookup service backup_script user "$CURRENT_USER" 2>/dev/null || true)
+            fi
             if [ -n "$keyring_pass" ] && [ "$keyring_pass" != "EnterPasswordHere" ]; then
                 pass_source="GNOME Keyring / Secret Service (secret-tool)"
             else
@@ -22477,7 +22889,7 @@ check_config() {
             if [ "${ENCRYPTION_MODE}" = "symmetric" ]; then
                 report_warn "Passphrase Source" "No passphrase configured in environment, keyring, or ${PASSWORD_FILE}. Automated timer runs will fail (interactive runs prompt)."
             else
-                report_info "Passphrase Source" "No passphrase configured (hybrid mode can still restore with secret key)."
+                report_warn "Passphrase Source" "No passphrase configured in environment, keyring, or ${PASSWORD_FILE}. Automated hybrid backups will fail (existing archives can still restore with secret key)."
             fi
         fi
 
@@ -22517,7 +22929,7 @@ check_config() {
         fi
 
         # GPG AEAD Authenticated Encryption Support
-        if command -v gpg &>/dev/null && gpg --dump-options 2>/dev/null | grep -q -- '--aead-algo'; then
+        if command -v gpg &>/dev/null && gpg --dump-options 2>/dev/null | grep -Eq '^--(force-ocb|aead-algo)$'; then
             report_ok "GPG AEAD Support" "AEAD authenticated encryption supported (OCB/EAX available via RFC 9580)"
         else
             report_info "GPG AEAD Support" "AEAD not supported by current GPG build; legacy CFB+MDC active"
@@ -22604,10 +23016,22 @@ check_config() {
 
     local lock_dir
     lock_dir=$(dirname "$LOCK_FILE")
-    if [ -d "$lock_dir" ] && [ -w "$lock_dir" ]; then
-        report_ok "Lock File Location" "${LOCK_FILE} (directory is writable)"
+    if [ -d "$lock_dir" ]; then
+        if [ -w "$lock_dir" ]; then
+            report_ok "Lock File Location" "${LOCK_FILE} (directory is writable)"
+        else
+            report_fail "Lock File Location" "Parent directory of ${LOCK_FILE} (${lock_dir}) is not writable"
+        fi
     else
-        report_fail "Lock File Location" "Parent directory of ${LOCK_FILE} (${lock_dir}) is not writable"
+        local lock_ancestor="$lock_dir"
+        while [ -n "$lock_ancestor" ] && [ "$lock_ancestor" != "/" ] && [ ! -d "$lock_ancestor" ]; do
+            lock_ancestor=$(dirname "$lock_ancestor")
+        done
+        if [ -d "$lock_ancestor" ] && [ -w "$lock_ancestor" ]; then
+            report_ok "Lock File Location" "${LOCK_FILE} (directory ${lock_dir} will be created in writable parent ${lock_ancestor})"
+        else
+            report_fail "Lock File Location" "Cannot create parent directory of ${LOCK_FILE} (${lock_dir} under ${lock_ancestor})"
+        fi
     fi
 
     # 4. Local Drive Destination
@@ -23510,8 +23934,11 @@ if [ "${1:-}" = "--dry-run" ] || [ "${1:-}" = "-n" ]; then
             --init-config)
                 export DRY_RUN="true"
                 ;;
-            -h|--help|--version|-V|--bundle|-l|--list)
-                # Known top-level flag; do not prepend backup or leak DRY_RUN
+            -h|--help|--version|-V|-l|--list)
+                # Known read-only top-level flag; do not prepend backup or leak DRY_RUN
+                ;;
+            --bundle)
+                echo "WARNING: --dry-run / -n is not supported for '${1}'; ignoring dry-run flag." >&2
                 ;;
             *)
                 export DRY_RUN="true"
@@ -23752,7 +24179,79 @@ case "${1:-}" in
         ;;
 esac
 
-check_dependencies
+# Skip runtime dependency checks when requesting subcommand usage help (-h/--help/help)
+_dispatch_help_requested=false
+if [ -n "${1:-}" ] && [ $# -ge 2 ]; then
+    _d_action="$1"
+    _d_args=("${@:2}")
+    for (( _d_i=0; _d_i<${#_d_args[@]}; _d_i++ )); do
+        _d_arg="${_d_args[$_d_i]}"
+        case "$_d_arg" in
+            --) break ;;
+            -h|--help|help)
+                _dispatch_help_requested=true
+                break
+                ;;
+            --occurrence|-oc)
+                _d_next="${_d_args[$((_d_i + 1))]:-}"
+                if [[ "$_d_next" =~ ^[0-9]+$ ]]; then
+                    (( _d_i++ ))
+                fi
+                ;;
+            --pin|--asymmetric|--pubkey|--hybrid)
+                if [ "$_d_action" = "backup" ]; then
+                    _d_next="${_d_args[$((_d_i + 1))]:-}"
+                    if [ -n "$_d_next" ] && [[ "$_d_next" != -* ]]; then
+                        (( _d_i++ ))
+                    fi
+                fi
+                ;;
+            -r)
+                case "$_d_action" in
+                    manage-preserved|clean-preserved|find-file|find_file|search-file|search_file) ;;
+                    *) (( _d_i++ )) ;;
+                esac
+                ;;
+            -d)
+                case "$_d_action" in
+                    manage-preserved|clean-preserved|diff-backups|diff_backups|backup-diff|backup_diff|drift|diff) ;;
+                    *) (( _d_i++ )) ;;
+                esac
+                ;;
+            -a)
+                case "$_d_action" in
+                    diff-backups|diff_backups|backup-diff|backup_diff|drift|diff) ;;
+                    *) (( _d_i++ )) ;;
+                esac
+                ;;
+            -f)
+                case "$_d_action" in
+                    diff-backups|diff_backups|backup-diff|backup_diff|drift|diff) (( _d_i++ )) ;;
+                esac
+                ;;
+            -n)
+                case "$_d_action" in
+                    find-file|find_file|search-file|search_file|stats|trends|history|analytics) (( _d_i++ )) ;;
+                esac
+                ;;
+            --reason|--pin-reason|-pr|--path|--exact-path|-p|--dest|--archive|--source|-s|--config|--log|--output|-o|\
+            --email|--alert-email|-ae|--success-email|-se|--alert-from|-af|--from|--running-apps|--unattended-apps|\
+            --apps-action|-aa|--unattended-apps-action|-uaa|--exclude-tag|-et|--exclude-ignore|-ei|\
+            --size-change-threshold|--size-threshold|--threshold|--sort|--zstd-level|--aead-algo|--aead|--hourly|--daily|--weekly|--monthly|--yearly|\
+            --retention-mode|--retention-hourly|--retention-daily|--retention-weekly|--retention-monthly|--retention-yearly|\
+            --keep|--limit|--days|--bwlimit|--exclude|--exclude-from|--pattern|--grep|--filter|--min-size|\
+            --format|--mode|--password-file|--gpg-recipient|--recipient|--remote|--dir|--target|--to)
+                (( _d_i++ ))
+                ;;
+        esac
+    done
+    unset _d_action _d_args _d_i _d_arg _d_next
+fi
+
+if [ "$_dispatch_help_requested" != true ]; then
+    check_dependencies
+fi
+unset _dispatch_help_requested
 
 if [ -n "${1:-}" ]; then
     case "$1" in
