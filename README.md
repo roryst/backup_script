@@ -50,8 +50,9 @@ A robust, enterprise-grade Bash backup, verification, and disaster-recovery solu
 ### 🛡️ Security & Encryption
 - **Multi-Mode & Multi-Recipient Encryption**: Supports symmetric AES-256 (`gpg`), asymmetric public-key encryption across one or multiple GPG recipients (`GPG_RECIPIENT` / `GPG_RECIPIENTS`, ideal for headless servers with zero secret keys on disk), or hybrid encryption (unlockable with either a secret key or passphrase).
 - **Hardware-Accelerated AEAD Encryption**: Automatically enables modern AEAD authenticated encryption (`OCB` or `EAX` mode via `GPG_AEAD_ALGO="auto"`) when supported by GnuPG for faster throughput and tamper detection, with seamless fallback to standard CFB+MDC packets.
-- **Optional Sidecar Encryption**: Optionally GPG-encrypts companion file indexes (`.files.gz.gpg`) and JSON manifests (`.manifest.json.gpg`) via `ENCRYPT_SIDECARS`, `ENCRYPT_FILE_INDEX`, and `ENCRYPT_MANIFEST` to prevent metadata and filename enumeration on untrusted cloud storage, with transparent on-demand decryption and local caching.
+- **Optional Sidecar Encryption (Enabled by Default)**: GPG-encrypts cloud companion file indexes (`.files.gz.gpg`) and JSON manifests (`.manifest.json.gpg`) via `ENCRYPT_SIDECARS="true"`, `ENCRYPT_FILE_INDEX`, and `ENCRYPT_MANIFEST` to prevent metadata and filename enumeration on untrusted cloud storage, with transparent on-demand decryption and local caching.
 - **Strict Permission Enforcement**: Automatically ensures configuration directories, config files, and passphrase secrets are locked to `chmod 700` and `600` (with `check-config --fix` auto-remediation).
+- **Systemd Encrypted Credentials (`systemd-creds`)**: Built-in `init-credential` and `install-timer --encrypt-credential` support encrypts the backup passphrase at rest via `systemd-creds encrypt --user` and wires `LoadCredentialEncrypted=` into `backup-home.service` and `backup-home-verify.service`.
 - **Disaster Recovery Escrow Exports**: Built-in CLI commands to export OAuth cloud configurations (`export-rclone-config`) and ASCII-armored GPG public and secret keys (`export-gpg-keys`) with automated strict `chmod 600` permission enforcement for offline paper/USB vaults.
 - **Zero Temporary Secret Leakage**: Passphrases and encryption pipes are handled in memory and secure file descriptors (`--passphrase-fd 3`), passed across `systemd-inhibit` re-exec boundaries via immediately unlinked `0600` runtime files in `$XDG_RUNTIME_DIR` rather than `/proc/<pid>/environ`, and explicitly scrubbed from memory on exit.
 
@@ -63,6 +64,8 @@ A robust, enterprise-grade Bash backup, verification, and disaster-recovery solu
 - **Resilient Network Transfers**: Multi-threaded cloud uploads (`--multi-thread-streams 4`) and resilient `rclone cat` streaming operations incorporate multi-level retries (`--retries 3 --low-level-retries 10`), socket timeouts, and optional bandwidth throttling (`RCLONE_BWLIMIT`) to resist transient socket drops.
 - **Batched Companion Uploads & Sidecar Cache Sync**: Companion sidecars (`.sha256`, `.manifest.json[.gpg]`, `.files.gz[.gpg]`, `.pinned`) are transferred and synchronized into a persistent `chmod 700` local cache (`SIDECAR_CACHE_DIR`) in a single batched `rclone copy --files-from-raw` pass to minimize cloud API round-trips and accelerate repeated cloud queries.
 - **Resource Aware**: Dynamically scales decompression memory (`ZSTD_DECOMPRESS_MEMORY`) to match LDM window sizes and enforces pre-flight scratch space checks (`MIN_FREE_SPACE_GB`) before archiving.
+- **Optional Btrfs Read-Only Snapshots**: When `SNAPSHOT_MODE="auto"` or `"btrfs"` (or `--snapshot-mode btrfs`) is enabled on a Btrfs subvolume, creates an atomic point-in-time read-only snapshot before archiving—preserving consistency without closing desktop applications (`SNAPSHOT_SKIP_APP_CLOSE="true"`) and tearing down the snapshot automatically on exit or interrupt.
+- **Optional GNU Tar Incremental Backups**: Opt-in `--listed-incremental` mode (`BACKUP_INCREMENTAL="true"` or `--incremental`) tracks directory/file state locally in `~/.config/backup_script/tar.snar` (zero cloud reads required) and automatically resets to a fresh Level-0 full backup every `INCREMENTAL_FULL_INTERVAL_DAYS` (default: 7).
 
 ### 🔄 Dual-Destination Synchronization & Retention
 - **Hybrid Storage**: Concurrently synchronizes to local external partitions (auto-discovered via filesystem UUID) and cloud remotes via `rclone` (Google Drive, Backblaze B2, AWS S3, etc.).
@@ -78,6 +81,7 @@ A robust, enterprise-grade Bash backup, verification, and disaster-recovery solu
 - **SHA-256 Sidecar Checksums**: Companion `.sha256` files accompany every archive, allowing sub-10-second bit-rot validation (`--checksum-only`) without needing to decrypt multi-gigabyte archives.
 - **Inline Single-Pass Cloud Verification**: Verifies SHA-256 checksums on-the-fly during cloud streaming restores and cloud verifications (`--verify-cloud`) via named pipes and `tee`.
 - **Full Tar Stream Validation**: Thoroughly validates GPG decryption and `tar`/`zstd` archive block structure without writing files to disk.
+- **Periodic Cloud Verify Drill Timer**: `install-timer --with-verify-timer [schedule]` installs a companion `backup-home-verify.timer` (default: `Sun *-*-* 03:30:00`) that periodically streams and decrypts the latest cloud archive to `/dev/null` to detect key, passphrase, or remote corruption early.
 
 ### 📦 System State Snapshots, Manifests & File Indexing
 - **OS Environment Capture**: Exports lists of installed system packages (APT manual packages, foreign `dpkg` architectures, and `debconf` selections on Debian/Ubuntu/Mint; DNF user-installed packages on Fedora/RHEL), Flatpaks (with origin remotes), Pipx packages, enabled systemd user units, desktop `dconf` configurations, crontabs, and repository/GPG keyrings (including custom `Signed-By` APT keyrings and `gpgkey=file:///...` RPM keys) into the backup.
@@ -116,8 +120,9 @@ The suite uses a clean modular architecture for maintainability while providing 
   - `backup.sh` — Archive creation pipeline, sidecar generation, pre-upload verification, and standalone bundler
   - `restore.sh` — Full/selective/interactive restoration and archive integrity verification (`verify`)
   - `analytics.sh` — Manifest inspection (`manifest`), historical trends (`stats`), file search (`find-file`), and drift analysis (`diff-backups`)
-  - `ui.sh` — Interactive menus, `check-config` diagnostics, `systemd` timer management, and preserved archive tools
+  - `ui.sh` — Interactive menus, `check-config` diagnostics, `systemd` timer & credential management, and preserved archive tools
   - `main_dispatcher.sh` — CLI argument normalization and subcommand routing
+  - `tests/run_tests.sh` — Automated regression suite (`bash -n`, `shellcheck`, unit tests, tarball security validation, GFS retention math, and isolated E2E encrypt/verify/restore round-trip)
 - **Standalone Disaster Recovery Bundle (`./backup_script.sh bundle`)**: Combines all modules into a single zero-dependency executable script (`backup_script_standalone.sh`) that is automatically mirrored alongside `RESTORE_README.txt` to your external drive and cloud remote.
 
 ### Backup Execution Pipeline
@@ -347,6 +352,11 @@ Execute a manual backup immediately:
 - `--aead-algo <OCB|EAX|none>` / `--no-aead`: Configure or disable GPG AEAD authenticated encryption.
 - `--retention-hourly <N>`: Retain `N` hourly snapshots when using `tiered` (GFS) retention.
 - `--keep-intraday` / `--no-keep-intraday`: Keep all intra-day snapshots created on the active backup date (default: enabled).
+- `--snapshot-mode <none|auto|btrfs>`: Create a temporary read-only filesystem snapshot before archiving (default: `none`).
+- `--incremental`: Enable GNU tar `--listed-incremental` mode using local `tar.snar` state metadata.
+- `--full`: Force a standalone Level-0 full backup (resets incremental chain when used with `--incremental`).
+- `--snar-file <path>`: Override path to GNU tar listed-incremental snapshot metadata file (default: `~/.config/backup_script/tar.snar`).
+- `--full-interval <days>`: Days between automatic Level-0 full backup resets in incremental mode (default: `7`, `0` disables).
 - `--alert-email, -ae <email>`: Override failure and size alert notification address.
 - `--alert-on-size-change` / `--no-alert-on-size-change`: Enable or disable email alerts if backup size changes by $\ge$ threshold% compared to previous backup (default: on).
 - `--size-change-threshold <pct>`: Percentage threshold for size change alerts (default: 15).
@@ -933,6 +943,12 @@ The script includes built-in systemd user service and timer integration.
 
 # Or with custom OnCalendar schedule:
 ./backup_script.sh install-timer "*-*-* 02:00:00"
+
+# Encrypt passphrase with systemd-creds (LoadCredentialEncrypted=) and add a weekly cloud verify drill timer:
+./backup_script.sh install-timer "daily" --encrypt-credential --with-verify-timer "Sun *-*-* 03:30:00"
+
+# Encrypt or rotate the systemd credential standalone:
+./backup_script.sh init-credential [--remove-plaintext]
 ```
 
 #### Check Timer Status
@@ -1305,6 +1321,11 @@ Key variables configurable in `~/.config/backup_script/config`:
 | `ZSTD_DECOMPRESS_MEMORY` | `512MB` | Memory limit for `zstd` decompression (auto-scales for large LDM windows) |
 | `TAR_ONE_FILE_SYSTEM` | `true` | Confine backup archiving to a single filesystem (`tar --one-file-system`) |
 | `TAR_IGNORE_FAILED_READ` | `true` | Continue archiving without fatal abort if unreadable files are encountered |
+| `SNAPSHOT_MODE` | `none` | Optional read-only filesystem snapshot before archiving (`none`, `auto`, or `btrfs`) |
+| `SNAPSHOT_SKIP_APP_CLOSE` | `true` | Skip closing desktop apps when a read-only snapshot is active (uses SQLite WAL checkpoint + `sync`) |
+| `BACKUP_INCREMENTAL` | `false` | Enable GNU tar `--listed-incremental` mode (`false` = standalone full archives) |
+| `INCREMENTAL_FULL_INTERVAL_DAYS` | `7` | Days before incremental mode automatically starts a fresh Level-0 full backup (`0` = never) |
+| `INCREMENTAL_SNAR_FILE` | `~/.config/backup_script/tar.snar` | Local GNU tar listed-incremental snapshot metadata file (`chmod 600`) |
 | `MIN_FREE_SPACE_GB` | `15` | Minimum free space (in GB) required in `SCRATCH_DIR` before archiving |
 | `RUNNING_APPS_ACTION` | `close` | Policy for running apps (`close`, `prompt`, `sync`, `ignore`) |
 | `UNATTENDED_APPS_ACTION` | *(auto)* | App policy for unattended/timer runs (`close` if `RESTART_CLOSED_APPS=true`, else `sync`) |
@@ -1320,7 +1341,7 @@ Key variables configurable in `~/.config/backup_script/config`:
 | `ARCHIVE_LIST_PAGER` | `${PAGER:-less -FRX}` | Preferred pager command for viewing archive file listings |
 | `GENERATE_MANIFEST` | `true` | Generate companion JSON manifest (`.manifest.json`) with metadata and inventory |
 | `GENERATE_FILE_INDEX` | `true` | Generate companion file index (`.files.gz`) for fast zero-download search & listing |
-| `ENCRYPT_SIDECARS` | `false` | Master toggle to GPG-encrypt both `.files.gz` and `.manifest.json` companion sidecars (`true`/`false`) |
+| `ENCRYPT_SIDECARS` | `true` | Master toggle to GPG-encrypt both `.files.gz` and `.manifest.json` cloud companion sidecars (`true`/`false`) |
 | `ENCRYPT_FILE_INDEX` | `${ENCRYPT_SIDECARS}` | GPG-encrypt companion file index as `.files.gz.gpg` (`true`/`false`) |
 | `ENCRYPT_MANIFEST` | `${ENCRYPT_SIDECARS}` | GPG-encrypt companion JSON manifest as `.manifest.json.gpg` (`true`/`false`) |
 | `SIDECAR_CACHE_DIR` | `~/.cache/backup_script/sidecars` | Local `0700` cache directory for cloud companion sidecars (`.files.gz`, `.manifest.json`, `.sha256`) |
