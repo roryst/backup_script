@@ -5,7 +5,7 @@
 #
 #   DESCRIPTION:  Self-contained single-file bundle generated from modular libraries.
 #                 Version: 12.0.1
-#                 Generated on: 2026-12-09 08:42:17
+#                 Generated on: 2026-12-09 14:43:31
 #
 #==============================================================================
 SCRIPT_IS_STANDALONE=true
