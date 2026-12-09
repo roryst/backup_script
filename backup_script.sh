@@ -5,7 +5,7 @@
 #
 #   DESCRIPTION:  Self-contained single-file bundle generated from modular libraries.
 #                 Version: 12.0.1
-#                 Generated on: 2026-12-08 23:15:19
+#                 Generated on: 2026-12-09 08:42:17
 #
 #==============================================================================
 SCRIPT_IS_STANDALONE=true
@@ -11892,6 +11892,67 @@ _backup_build_zstd_cmd() {
 
 
 #---
+#   FUNCTION:  _backup_get_snar_baseline_epoch()
+#  DESCRIPTION:  Returns the Unix epoch timestamp of the current Level-0 full
+#                baseline for the given GNU tar .snar file. Prefers the dedicated
+#                companion '<snar>.base' file (which is only updated on Level-0
+#                full backups) and falls back to the .snar file's mtime for
+#                legacy installations.
+#---
+_backup_get_snar_baseline_epoch() {
+    local snar_file="$1"
+    local base_file="${snar_file}.base"
+    local base_epoch=""
+    if [ -s "$base_file" ]; then
+        IFS= read -r base_epoch < "$base_file" 2>/dev/null || base_epoch=""
+        base_epoch="${base_epoch//[[:space:]]/}"
+    fi
+    if [[ "$base_epoch" =~ ^[0-9]+$ ]] && [ "$base_epoch" -gt 0 ]; then
+        printf '%s\n' "$base_epoch"
+        return 0
+    fi
+    if [ -e "$snar_file" ]; then
+        stat -c %Y "$snar_file" 2>/dev/null || echo 0
+        return 0
+    fi
+    echo 0
+}
+
+
+#---
+#   FUNCTION:  _backup_promote_snar_metadata()
+#  DESCRIPTION:  Promotes the working .snar file on backup success and maintains
+#                the companion '<snar>.base' Level-0 baseline timestamp file.
+#                Updates '<snar>.base' only on Level-0 full backups (or seeds it
+#                once from prev_base_epoch when migrating a legacy .snar file).
+#---
+_backup_promote_snar_metadata() {
+    local tmp_snar="$1"
+    local snar_file="$2"
+    local backup_type="$3"
+    local prev_base_epoch="${4:-0}"
+    local now_epoch="${5:-$(date +%s)}"
+    local base_file="${snar_file}.base"
+
+    chmod 600 "$tmp_snar" 2>/dev/null || true
+    if ! mv -f -- "$tmp_snar" "$snar_file" 2>/dev/null; then
+        return 1
+    fi
+
+    if [ "$backup_type" = "full" ]; then
+        if printf '%s\n' "$now_epoch" > "$base_file" 2>/dev/null; then
+            chmod 600 "$base_file" 2>/dev/null || true
+        fi
+    elif [ ! -s "$base_file" ] && [[ "$prev_base_epoch" =~ ^[0-9]+$ ]] && [ "$prev_base_epoch" -gt 0 ]; then
+        if printf '%s\n' "$prev_base_epoch" > "$base_file" 2>/dev/null; then
+            chmod 600 "$base_file" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
+
+#---
 #   FUNCTION:  _run_gpg_encrypt_sink()
 #  DESCRIPTION:  Executes gpg encryption on stdin using the resolved mode,
 #                attaching passphrase FD 3 when symmetric/hybrid encryption is active.
@@ -13385,7 +13446,9 @@ run_backup() {
         [ -f "${staging_dir}/${DNF_REPOS_FILE}" ] && staged_metadata_files+=("./${DNF_REPOS_FILE}")
 
         if [ ${#staged_metadata_files[@]} -gt 0 ]; then
-            tar_staging_opts+=("-C" "${staging_dir}" "${staged_metadata_files[@]}")
+            if [ "${BACKUP_INCREMENTAL:-false}" != "true" ] && [ "${BACKUP_INCREMENTAL:-false}" != "1" ]; then
+                tar_staging_opts+=("-C" "${staging_dir}" "${staged_metadata_files[@]}")
+            fi
         fi
         # Exclude any stale root-level system state manifest files and ./.system_state in SOURCE_DIR
         # (placed after -C staging_dir so staged files are archived first and never overwritten by stale SOURCE_DIR copies)
@@ -13564,22 +13627,25 @@ run_backup() {
     local -a tar_incremental_opts=()
     local effective_backup_type="full"
     local _tmp_snar_file=""
+    local _snar_base_epoch=0
     if [ "${BACKUP_INCREMENTAL:-false}" = "true" ] || [ "${BACKUP_INCREMENTAL:-false}" = "1" ]; then
         local _snar_dir
         _snar_dir=$(dirname -- "${INCREMENTAL_SNAR_FILE}")
         mkdir -p -- "$_snar_dir" 2>/dev/null || true
         _tmp_snar_file="${backup_tmp_dir}/tar.snar.work"
         local _start_fresh_full=false
+        if [ -s "${INCREMENTAL_SNAR_FILE}" ]; then
+            _snar_base_epoch=$(_backup_get_snar_baseline_epoch "${INCREMENTAL_SNAR_FILE}")
+        fi
         if [ "${_force_full_backup:-false}" = true ] || [ ! -s "${INCREMENTAL_SNAR_FILE}" ]; then
             _start_fresh_full=true
         elif [[ "${INCREMENTAL_FULL_INTERVAL_DAYS:-7}" =~ ^[0-9]+$ ]] && [ "${INCREMENTAL_FULL_INTERVAL_DAYS:-7}" -gt 0 ]; then
-            local _snar_mtime _now_epoch _age_days
-            _snar_mtime=$(stat -c %Y "${INCREMENTAL_SNAR_FILE}" 2>/dev/null || echo 0)
+            local _now_epoch _age_days
             _now_epoch=$(date +%s)
-            _age_days=$(( (_now_epoch - _snar_mtime) / 86400 ))
+            _age_days=$(( (_now_epoch - _snar_base_epoch) / 86400 ))
             if [ "$_age_days" -ge "${INCREMENTAL_FULL_INTERVAL_DAYS}" ]; then
                 _start_fresh_full=true
-                log_message "Incremental snapshot metadata is ${_age_days} day(s) old (>= ${INCREMENTAL_FULL_INTERVAL_DAYS}); starting fresh Level-0 full backup."
+                log_message "Incremental Level-0 baseline is ${_age_days} day(s) old (>= ${INCREMENTAL_FULL_INTERVAL_DAYS}); starting fresh Level-0 full backup."
             fi
         fi
         if [ "$_start_fresh_full" = true ]; then
@@ -13593,16 +13659,31 @@ run_backup() {
         tar_incremental_opts=("--listed-incremental=${_tmp_snar_file}")
     fi
 
+    # GNU tar forbids multiple -C options when --listed-incremental is active.
+    # Pass staged metadata files by absolute path and rewrite their prefix to './' via --transform.
+    local -a tar_inc_meta_opts=()
+    local -a tar_inc_meta_paths=()
+    if [ ${#tar_incremental_opts[@]} -gt 0 ] && [ ${#staged_metadata_files[@]} -gt 0 ]; then
+        local _esc_stage_prefix
+        _esc_stage_prefix=$(printf '%s' "${staging_dir#/}" | sed 's/[][\.^$*+?(){}|]/\\&/g')
+        tar_inc_meta_opts=("--transform=s|^${_esc_stage_prefix}/|./|")
+        local _smf
+        for _smf in "${staged_metadata_files[@]}"; do
+            tar_inc_meta_paths+=("${staging_dir}/${_smf#./}")
+        done
+    fi
+
     local -a tar_archive_cmd=(
         env -u LC_ALL LC_MESSAGES=C tar
         "${tar_fs_opts[@]}" "${tar_index_opts[@]}"
         "${tar_incremental_opts[@]}"
+        "${tar_inc_meta_opts[@]}"
         --totals --sparse --exclude-caches-all
         "${tar_tag_opts[@]}" "${tar_ignore_opts[@]}"
         --acls --xattrs --xattrs-include='*'
         -I "${zstd_compress_cmd}" "${tar_checkpoint_opts[@]}"
         -cpf - "${tar_staging_opts[@]}" "${TAR_EXCLUDE_OPTS[@]}"
-        -C "${ARCHIVE_SOURCE_DIR:-${SOURCE_DIR}}" .
+        -C "${ARCHIVE_SOURCE_DIR:-${SOURCE_DIR}}" . "${tar_inc_meta_paths[@]}"
     )
     if [ "$use_pv" = true ]; then
         "${tar_archive_cmd[@]}" 2>"$tar_fifo" \
@@ -13651,7 +13732,7 @@ run_backup() {
 
     local tar_err_lines=()
     if [ -f "$tar_err_file" ]; then
-        mapfile -t tar_err_lines < <(tr -d '\r' < "$tar_err_file" 2>/dev/null | grep -v -E "(Total bytes written:|records\.\.\.)" | sed -e 's/^[[:space:]]*//' -e '/^$/d')
+        mapfile -t tar_err_lines < <(tr -d '\r' < "$tar_err_file" 2>/dev/null | grep -v -E "(Total bytes written:|records\.\.\.|Removing leading .* from (member names|hard link targets))" | sed -e 's/^[[:space:]]*//' -e '/^$/d')
     fi
 
     # Extract uncompressed bytes from tar totals output
@@ -13694,8 +13775,7 @@ run_backup() {
     # Promote working incremental .snar file only if the archive pipeline succeeded
     if [ -n "${_tmp_snar_file:-}" ] && [ -s "${_tmp_snar_file}" ] && \
        [ "$intermediate_pipe_err" -eq 0 ] && [ "$gpg_exit_code" -eq 0 ] && [ "$tar_exit_code" -le 1 ]; then
-        chmod 600 "$_tmp_snar_file" 2>/dev/null || true
-        if mv -f -- "$_tmp_snar_file" "${INCREMENTAL_SNAR_FILE}" 2>/dev/null; then
+        if _backup_promote_snar_metadata "$_tmp_snar_file" "${INCREMENTAL_SNAR_FILE}" "${effective_backup_type}" "${_snar_base_epoch:-0}"; then
             log_message "Updated incremental snapshot metadata: ${INCREMENTAL_SNAR_FILE} (${effective_backup_type})"
         else
             log_message "WARNING: Failed to update incremental snapshot metadata at ${INCREMENTAL_SNAR_FILE}."
@@ -24750,83 +24830,3 @@ case "${1:-}" in
     test-email|test_email|send-test-email)
         test_email "${@:2}"
         exit $?
-        ;;
-    test-notification|test_notification|send-test-notification)
-        test_notification "${@:2}"
-        exit $?
-        ;;
-    export-rclone-config|export_rclone_config|rclone-config|export-rclone)
-        export_rclone_config "${@:2}"
-        exit $?
-        ;;
-    export-gpg-keys|export_gpg_keys|export-keys|export-gpg)
-        export_gpg_keys "${@:2}"
-        exit $?
-        ;;
-esac
-
-# Skip runtime dependency checks when requesting subcommand usage help (-h/--help/help)
-_dispatch_help_requested=false
-_dispatch_dry_run_dummy=false
-if [ -n "${1:-}" ] && [ $# -ge 2 ]; then
-    scan_subcommand_flags "$1" _dispatch_help_requested _dispatch_dry_run_dummy "${@:2}"
-fi
-
-if [ "$_dispatch_help_requested" != true ]; then
-    check_dependencies
-fi
-unset _dispatch_help_requested _dispatch_dry_run_dummy
-
-if [ -n "${1:-}" ]; then
-    case "$1" in
-        list|-l|--list)
-            list_backups "${@:2}"
-            exit $?
-            ;;
-        pinned|list-pinned|list_pinned)
-            list_pinned_archives "${@:2}"
-            exit $?
-            ;;
-        manifest|show-manifest|view-manifest|info)
-            display_manifest "${@:2}"
-            exit $?
-            ;;
-        stats|trends|history|analytics)
-            show_backup_stats "${@:2}"
-            exit $?
-            ;;
-        install-timer|install_timer)
-            install_systemd_timer "${@:2}"
-            exit $?
-            ;;
-        status-timer|status_timer)
-            status_systemd_timer "${@:2}"
-            exit $?
-            ;;
-        journal-timer|journal_timer|logs-timer|logs_timer)
-            journal_systemd_timer "${@:2}"
-            exit $?
-            ;;
-        uninstall-timer|uninstall_timer|remove-timer|remove_timer)
-            uninstall_systemd_timer "${@:2}"
-            exit $?
-            ;;
-        timer|systemd-timer)
-            manage_systemd_timer "${@:2}"
-            exit $?
-            ;;
-        list-files|list_files|view-archive|view_archive|list-contents|list_contents|contents|\
-        find-file|find_file|search-file|search_file|\
-        diff-backups|diff_backups|backup-diff|backup_diff|drift|diff|\
-        backup|restore|restore-system|restore_system|system-restore|system_restore|verify|manage-preserved|clean-preserved|pin|unpin|manage-pinned|manage_pinned)
-            execute_with_inhibit "$1" "${@:2}"
-            exit $?
-            ;;
-        *)
-            echo "Invalid action: $1. Run '$0 --help' for usage." >&2
-            exit 1
-            ;;
-    esac
-else
-    show_main_menu
-fi
