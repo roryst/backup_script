@@ -64,7 +64,6 @@ A robust, enterprise-grade Bash backup, verification, and disaster-recovery solu
 - **Resilient Network Transfers**: Multi-threaded cloud uploads (`--multi-thread-streams 4`) and resilient `rclone cat` streaming operations incorporate multi-level retries (`--retries 3 --low-level-retries 10`), socket timeouts, and optional bandwidth throttling (`RCLONE_BWLIMIT`) to resist transient socket drops.
 - **Batched Companion Uploads & Sidecar Cache Sync**: Companion sidecars (`.sha256`, `.manifest.json[.gpg]`, `.files.gz[.gpg]`, `.pinned`) are transferred and synchronized into a persistent `chmod 700` local cache (`SIDECAR_CACHE_DIR`) in a single batched `rclone copy --files-from-raw` pass to minimize cloud API round-trips and accelerate repeated cloud queries.
 - **Resource Aware**: Dynamically scales decompression memory (`ZSTD_DECOMPRESS_MEMORY`) to match LDM window sizes and enforces pre-flight scratch space checks (`MIN_FREE_SPACE_GB`) before archiving.
-- **Optional Btrfs Read-Only Snapshots**: When `SNAPSHOT_MODE="auto"` or `"btrfs"` (or `--snapshot-mode btrfs`) is enabled on a Btrfs subvolume, creates an atomic point-in-time read-only snapshot before archiving—preserving consistency without closing desktop applications (`SNAPSHOT_SKIP_APP_CLOSE="true"`) and tearing down the snapshot automatically on exit or interrupt.
 - **Optional GNU Tar Incremental Backups**: Opt-in `--listed-incremental` mode (`BACKUP_INCREMENTAL="true"` or `--incremental`) tracks directory/file state locally in `~/.config/backup_script/tar.snar` (zero cloud reads required) and automatically resets to a fresh Level-0 full backup every `INCREMENTAL_FULL_INTERVAL_DAYS` (default: 7).
 
 ### 🔄 Dual-Destination Synchronization & Retention
@@ -352,7 +351,6 @@ Execute a manual backup immediately:
 - `--aead-algo <OCB|EAX|none>` / `--no-aead`: Configure or disable GPG AEAD authenticated encryption.
 - `--retention-hourly <N>`: Retain `N` hourly snapshots when using `tiered` (GFS) retention.
 - `--keep-intraday` / `--no-keep-intraday`: Keep all intra-day snapshots created on the active backup date (default: enabled).
-- `--snapshot-mode <none|auto|btrfs>`: Create a temporary read-only filesystem snapshot before archiving (default: `none`).
 - `--incremental`: Enable GNU tar `--listed-incremental` mode using local `tar.snar` state metadata.
 - `--full`: Force a standalone Level-0 full backup (resets incremental chain when used with `--incremental`).
 - `--snar-file <path>`: Override path to GNU tar listed-incremental snapshot metadata file (default: `~/.config/backup_script/tar.snar`).
@@ -1321,8 +1319,6 @@ Key variables configurable in `~/.config/backup_script/config`:
 | `ZSTD_DECOMPRESS_MEMORY` | `512MB` | Memory limit for `zstd` decompression (auto-scales for large LDM windows) |
 | `TAR_ONE_FILE_SYSTEM` | `true` | Confine backup archiving to a single filesystem (`tar --one-file-system`) |
 | `TAR_IGNORE_FAILED_READ` | `true` | Continue archiving without fatal abort if unreadable files are encountered |
-| `SNAPSHOT_MODE` | `none` | Optional read-only filesystem snapshot before archiving (`none`, `auto`, or `btrfs`) |
-| `SNAPSHOT_SKIP_APP_CLOSE` | `true` | Skip closing desktop apps when a read-only snapshot is active (uses SQLite WAL checkpoint + `sync`) |
 | `BACKUP_INCREMENTAL` | `false` | Enable GNU tar `--listed-incremental` mode (`false` = standalone full archives) |
 | `INCREMENTAL_FULL_INTERVAL_DAYS` | `7` | Days before incremental mode automatically starts a fresh Level-0 full backup (`0` = never) |
 | `INCREMENTAL_SNAR_FILE` | `~/.config/backup_script/tar.snar` | Local GNU tar listed-incremental snapshot metadata file (`chmod 600`) |
